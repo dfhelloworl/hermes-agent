@@ -6143,12 +6143,32 @@ class HermesCLI:
         elif canonical == "background":
             self._handle_background_command(cmd_original)
         elif canonical == "queue":
-            # Extract prompt after "/queue " or "/q "
             parts = cmd_original.split(None, 1)
-            payload = parts[1].strip() if len(parts) > 1 else ""
-            if not payload:
-                _cprint("  Usage: /queue <prompt>")
+            arg = parts[1].strip() if len(parts) > 1 else ""
+
+            if not arg or arg == "list":
+                queued_items = list(getattr(self._pending_input, "queue", []))
+                if not queued_items:
+                    _cprint("  Queue is empty.")
+                else:
+                    _cprint(f"  Queue ({len(queued_items)} items):")
+                    for i, item in enumerate(queued_items, 1):
+                        preview = item[:80] + ("..." if len(item) > 80 else "")
+                        _cprint(f"    {i}. {preview}")
+            elif arg == "clear":
+                cleared_count = 0
+                while True:
+                    try:
+                        self._pending_input.get_nowait()
+                        cleared_count += 1
+                    except queue.Empty:
+                        break
+                if cleared_count == 0:
+                    _cprint("  Queue is already empty.")
+                else:
+                    _cprint(f"  Cleared {cleared_count} item{'s' if cleared_count != 1 else ''} from queue.")
             else:
+                payload = arg
                 self._pending_input.put(payload)
                 if self._agent_running:
                     _cprint(f"  Queued for the next turn: {payload[:80]}{'...' if len(payload) > 80 else ''}")

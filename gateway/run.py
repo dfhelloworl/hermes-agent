@@ -1287,6 +1287,40 @@ class GatewayRunner:
             depth += 1
         return depth
 
+    def _list_queued_events(self, session_key: str, *, adapter: Any = None) -> List[str]:
+        """Return the text of all queued items for a session in FIFO order.
+        Returns [slot.text] + overflow.texts.
+        """
+        result: List[str] = []
+        if adapter is not None:
+            pending_slot = getattr(adapter, "_pending_messages", None)
+            if pending_slot is not None and session_key in pending_slot:
+                slot_evt = pending_slot[session_key]
+                if hasattr(slot_evt, "text") and slot_evt.text:
+                    result.append(slot_evt.text)
+        queued_events = getattr(self, "_queued_events", None) or {}
+        overflow = queued_events.get(session_key, [])
+        for evt in overflow:
+            if hasattr(evt, "text") and evt.text:
+                result.append(evt.text)
+        return result
+
+    def _clear_queued_events(self, session_key: str, *, adapter: Any = None) -> int:
+        """Clear all queued items for a session.
+        Returns the number of items cleared.
+        """
+        cleared = 0
+        if adapter is not None:
+            pending_slot = getattr(adapter, "_pending_messages", None)
+            if pending_slot is not None and session_key in pending_slot:
+                del pending_slot[session_key]
+                cleared += 1
+        queued_events = getattr(self, "_queued_events", None) or {}
+        if session_key in queued_events:
+            cleared += len(queued_events[session_key])
+            del queued_events[session_key]
+        return cleared
+
     def _update_runtime_status(self, gateway_state: Optional[str] = None, exit_reason: Optional[str] = None) -> None:
         try:
             from gateway.status import write_runtime_status
@@ -3563,24 +3597,44 @@ class GatewayRunner:
             # Semantics: each /queue invocation produces its own full agent
             # turn, processed in FIFO order after the current run (and any
             # earlier /queue items) finishes.  Messages are NOT merged.
+            #
+            # Usage:
+            #   /queue          - list queued items
+            #   /queue list     - list queued items
+            #   /queue clear    - clear all queued items
+            #   /queue <prompt> - queue a prompt for next turn
             if event.get_command() in ("queue", "q"):
                 queued_text = event.get_command_args().strip()
-                if not queued_text:
-                    return "Usage: /queue <prompt>"
                 adapter = self.adapters.get(source.platform)
-                if adapter:
-                    queued_event = MessageEvent(
-                        text=queued_text,
-                        message_type=MessageType.TEXT,
-                        source=event.source,
-                        message_id=event.message_id,
-                        channel_prompt=event.channel_prompt,
-                    )
-                    self._enqueue_fifo(_quick_key, queued_event, adapter)
-                depth = self._queue_depth(_quick_key, adapter=self.adapters.get(source.platform))
-                if depth <= 1:
-                    return "Queued for the next turn."
-                return f"Queued for the next turn. ({depth} queued)"
+
+                if not queued_text or queued_text == "list":
+                    items = self._list_queued_events(_quick_key, adapter=adapter)
+                    if not items:
+                        return "Queue is empty."
+                    lines = [f"Queue ({len(items)} items):"]
+                    for i, item in enumerate(items, 1):
+                        preview = item[:80] + ("..." if len(item) > 80 else "")
+                        lines.append(f"{i}. {preview}")
+                    return "\n".join(lines)
+                elif queued_text == "clear":
+                    cleared = self._clear_queued_events(_quick_key, adapter=adapter)
+                    if cleared == 0:
+                        return "Queue is already empty."
+                    return f"Cleared {cleared} item{'s' if cleared != 1 else ''} from queue."
+                else:
+                    if adapter:
+                        queued_event = MessageEvent(
+                            text=queued_text,
+                            message_type=MessageType.TEXT,
+                            source=event.source,
+                            message_id=event.message_id,
+                            channel_prompt=event.channel_prompt,
+                        )
+                        self._enqueue_fifo(_quick_key, queued_event, adapter)
+                    depth = self._queue_depth(_quick_key, adapter=self.adapters.get(source.platform))
+                    if depth <= 1:
+                        return "Queued for the next turn."
+                    return f"Queued for the next turn. ({depth} queued)"
 
             # /steer <prompt> — inject mid-run after the next tool call.
             # Unlike /queue (turn boundary), /steer lands BETWEEN tool-call
