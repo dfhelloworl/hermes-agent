@@ -86,6 +86,14 @@ class TestCommandRegistry:
             assert not (cmd.cli_only and cmd.gateway_only), \
                 f"{cmd.name} cannot be both cli_only and gateway_only"
 
+    def test_interactive_commands_hide_from_menu(self):
+        """Commands that only make sense during an ongoing interaction should
+        be hidden from the Telegram/Discord command menu to prevent misuse."""
+        for name in ("approve", "deny", "stop"):
+            cmd = resolve_command(name)
+            assert cmd is not None, f"Command '{name}' should exist"
+            assert cmd.hide_from_menu is True, f"Command '{name}' should have hide_from_menu=True"
+
 
 # ---------------------------------------------------------------------------
 # resolve_command tests
@@ -234,6 +242,50 @@ class TestTelegramBotCommands:
             if cmd.cli_only and not cmd.gateway_config_gate:
                 tg_name = cmd.name.replace("-", "_")
                 assert tg_name not in names
+
+
+class TestHideFromMenuBehavior:
+    """Tests for the hide_from_menu field on CommandDef.
+
+    Commands marked hide_from_menu=True should be excluded from Telegram
+    (and similar platform) bot command menus, but remain dispatchable and
+    visible in other surfaces like Slack subcommand map and gateway help.
+    """
+
+    def test_telegram_excludes_hide_from_menu_commands(self):
+        """Telegram bot commands should hide commands marked hide_from_menu=True."""
+        tg_names = {name for name, _ in telegram_bot_commands()}
+        for name in ("approve", "deny", "stop"):
+            assert name not in tg_names, f"Command '{name}' should be hidden from Telegram menu"
+
+    def test_slack_subcommand_map_still_includes_hide_from_menu_commands(self):
+        """Slack subcommand map should NOT be affected by hide_from_menu.
+
+        The mapping is for dispatch/routing, not menu display.
+        """
+        mapping = slack_subcommand_map()
+        for name in ("approve", "deny", "stop"):
+            assert name in mapping, f"Command '{name}' should still be in Slack subcommand map"
+
+    def test_gateway_help_still_includes_hide_from_menu_commands(self):
+        """Gateway help text should NOT be affected by hide_from_menu.
+
+        Users can still run these commands and should see them in /help.
+        """
+        lines = gateway_help_lines()
+        joined = "\n".join(lines)
+        import re
+        for name in ("approve", "deny", "stop"):
+            pattern = rf'`/{re.escape(name)}(?![-_\w])'
+            assert re.search(pattern, joined), f"Command '/{name}' should still be in gateway help"
+
+    def test_gateway_known_commands_still_includes_hide_from_menu_commands(self):
+        """GATEWAY_KNOWN_COMMANDS should NOT be affected by hide_from_menu.
+
+        These commands must remain dispatchable.
+        """
+        for name in ("approve", "deny", "stop"):
+            assert name in GATEWAY_KNOWN_COMMANDS, f"Command '{name}' should still be in GATEWAY_KNOWN_COMMANDS"
 
 
 class TestSlackSubcommandMap:
