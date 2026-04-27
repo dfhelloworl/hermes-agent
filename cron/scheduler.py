@@ -121,6 +121,9 @@ _hermes_home = get_hermes_home()
 _LOCK_DIR = _hermes_home / "cron"
 _LOCK_FILE = _LOCK_DIR / ".tick.lock"
 
+# Snooze state: stores expiration timestamp for cron scheduler mute
+_SNOOZE_FILE = _LOCK_DIR / ".snooze_until"
+
 
 def _resolve_origin(job: dict) -> Optional[dict]:
     """Extract origin info from a job, preserving any extra routing metadata."""
@@ -1072,6 +1075,78 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
                 logger.debug("Job '%s': failed to close SQLite session store: %s", job_id, e)
 
 
+def set_snooze(minutes: int) -> tuple[bool, str, float]:
+    """
+    Set the cron scheduler to snooze for N minutes.
+    
+    Args:
+        minutes: Number of minutes to snooze. 0 = cancel snooze immediately.
+        
+    Returns:
+        Tuple of (success, message, expires_at_timestamp)
+    """
+    from hermes_time import now as _hermes_now
+    
+    _LOCK_DIR.mkdir(parents=True, exist_ok=True)
+    
+    if minutes == 0:
+        if _SNOOZE_FILE.exists():
+            try:
+                _SNOOZE_FILE.unlink()
+                logger.info("Cron snooze cancelled")
+            except Exception as e:
+                return False, f"Failed to cancel snooze: {e}", 0.0
+        return True, "Cron snooze cancelled", 0.0
+    
+    if minutes < 0:
+        return False, "Minutes must be non-negative", 0.0
+    
+    now = _hermes_now()
+    expires_at = now.timestamp() + (minutes * 60)
+    
+    try:
+        with open(_SNOOZE_FILE, "w") as f:
+            f.write(str(expires_at))
+        _secure_file(_SNOOZE_FILE)
+        logger.info("Cron snoozed for %d minutes (until %.1f)", minutes, expires_at)
+        return True, f"Cron snoozed for {minutes} minute{'s' if minutes != 1 else ''}", expires_at
+    except Exception as e:
+        return False, f"Failed to set snooze: {e}", 0.0
+
+
+def get_snooze_status() -> tuple[bool, float]:
+    """
+    Get the current snooze status.
+    
+    Returns:
+        Tuple of (is_snoozed, expires_at_timestamp).
+        If not snoozed, returns (False, 0.0).
+        If snooze has expired, returns (False, 0.0) and cleans up the file.
+    """
+    from hermes_time import now as _hermes_now
+    
+    if not _SNOOZE_FILE.exists():
+        return False, 0.0
+    
+    try:
+        with open(_SNOOZE_FILE, "r") as f:
+            expires_at = float(f.read().strip())
+        
+        now = _hermes_now()
+        if now.timestamp() >= expires_at:
+            try:
+                _SNOOZE_FILE.unlink()
+                logger.debug("Cron snooze expired, cleaning up")
+            except Exception:
+                pass
+            return False, 0.0
+        
+        return True, expires_at
+    except Exception as e:
+        logger.warning("Failed to read snooze state: %s", e)
+        return False, 0.0
+
+
 def tick(verbose: bool = True, adapters=None, loop=None) -> int:
     """
     Check and run all due jobs.
@@ -1104,6 +1179,20 @@ def tick(verbose: bool = True, adapters=None, loop=None) -> int:
         return 0
 
     try:
+        is_snoozed, expires_at = get_snooze_status()
+        if is_snoozed:
+            from hermes_time import now as _hermes_now
+            remaining = int(expires_at - _hermes_now().timestamp())
+            if remaining < 0:
+                remaining = 0
+            if verbose:
+                logger.info(
+                    "%s - Cron snoozed, skipping tick (remaining: %d minutes)",
+                    _hermes_now().strftime('%H:%M:%S'),
+                    (remaining + 59) // 60,
+                )
+            return 0
+
         due_jobs = get_due_jobs()
 
         if verbose and not due_jobs:

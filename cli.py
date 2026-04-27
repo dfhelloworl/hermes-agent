@@ -5809,6 +5809,55 @@ class HermesCLI:
         print(f"(._.) Unknown cron command: {subcommand}")
         print("  Available: list, add, edit, pause, resume, run, remove")
     
+    def _handle_snooze_command(self, cmd: str):
+        """Handle /snooze — mute cron scheduler for N minutes.
+        
+        Usage:
+            /snooze              Show current snooze status
+            /snooze <minutes>    Snooze for N minutes (0 = cancel)
+            /zz <minutes>        Short alias for /snooze
+        """
+        from hermes_time import now as _hermes_now
+        from cron.scheduler import set_snooze, get_snooze_status
+        
+        parts = cmd.strip().split(maxsplit=1)
+        
+        if len(parts) < 2:
+            is_snoozed, expires_at = get_snooze_status()
+            if is_snoozed:
+                now = _hermes_now()
+                remaining = int(expires_at - now.timestamp())
+                if remaining < 0:
+                    remaining = 0
+                _cprint(f"  {_ACCENT}Cron snoozed:{_RST} {(remaining + 59) // 60} minute{'s' if remaining != 60 else ''} remaining")
+            else:
+                _cprint(f"  {_ACCENT}Cron:{_RST} not snoozed")
+            _cprint(f"  {_DIM}Usage: /snooze <minutes> (0 = cancel){_RST}")
+            return
+        
+        arg = parts[1].strip()
+        
+        try:
+            minutes = int(arg)
+        except ValueError:
+            _cprint(f"(._.) Invalid minutes: '{arg}' — must be an integer")
+            return
+        
+        if minutes < 0:
+            _cprint(f"(._.) Minutes must be non-negative")
+            return
+        
+        success, message, expires_at = set_snooze(minutes)
+        
+        if not success:
+            _cprint(f"(x_x) {message}")
+            return
+        
+        if minutes == 0:
+            _cprint(f"  (^_^)b Cron snooze cancelled")
+        else:
+            _cprint(f"  (^_^)b {message}")
+    
     def _handle_skills_command(self, cmd: str):
         """Handle /skills slash command — delegates to hermes_cli.skills_hub."""
         from hermes_cli.skills_hub import handle_skills_slash
@@ -6049,6 +6098,8 @@ class HermesCLI:
             self.save_conversation()
         elif canonical == "cron":
             self._handle_cron_command(cmd_original)
+        elif canonical == "snooze":
+            self._handle_snooze_command(cmd_original)
         elif canonical == "skills":
             with self._busy_command(self._slow_command_status(cmd_original)):
                 self._handle_skills_command(cmd_original)

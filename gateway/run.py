@@ -3678,6 +3678,9 @@ class GatewayRunner:
         if canonical == "reload-mcp":
             return await self._handle_reload_mcp_command(event)
 
+        if canonical == "snooze":
+            return await self._handle_snooze_command(event)
+
         if canonical == "approve":
             return await self._handle_approve_command(event)
 
@@ -7617,6 +7620,48 @@ class GatewayRunner:
         except Exception as e:
             logger.warning("MCP reload failed: %s", e)
             return f"❌ MCP reload failed: {e}"
+
+    async def _handle_snooze_command(self, event: MessageEvent) -> str:
+        """Handle /snooze — mute cron scheduler for N minutes.
+        
+        Usage:
+            /snooze              Show current snooze status
+            /snooze <minutes>    Snooze for N minutes (0 = cancel)
+            /zz <minutes>        Short alias for /snooze
+        """
+        from hermes_time import now as _hermes_now
+        from cron.scheduler import set_snooze, get_snooze_status
+        
+        args = event.get_command_args().strip()
+        
+        if not args:
+            is_snoozed, expires_at = get_snooze_status()
+            if is_snoozed:
+                now = _hermes_now()
+                remaining = int(expires_at - now.timestamp())
+                if remaining < 0:
+                    remaining = 0
+                return f"😴 **Cron Snoozed**\n\n{(remaining + 59) // 60} minute{'s' if remaining != 60 else ''} remaining"
+            else:
+                return f"⏰ **Cron Status**\n\nNot snoozed\n\n_Usage:_ `/snooze <minutes>` (0 = cancel)"
+        
+        try:
+            minutes = int(args)
+        except ValueError:
+            return f"⚠️ Invalid minutes: `{args}` — must be an integer"
+        
+        if minutes < 0:
+            return "⚠️ Minutes must be non-negative"
+        
+        success, message, expires_at = set_snooze(minutes)
+        
+        if not success:
+            return f"❌ {message}"
+        
+        if minutes == 0:
+            return "✅ Cron snooze cancelled"
+        else:
+            return f"✅ {message}"
 
     # ------------------------------------------------------------------
     # /approve & /deny — explicit dangerous-command approval

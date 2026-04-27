@@ -26,7 +26,7 @@ from cron.jobs import (
     trigger_job,
     JOBS_FILE,
 )
-from cron.scheduler import tick
+from cron.scheduler import tick, set_snooze, get_snooze_status
 
 __all__ = [
     "create_job",
@@ -38,5 +38,7 @@ __all__ = [
     "resume_job",
     "trigger_job",
     "tick",
+    "set_snooze",
+    "get_snooze_status",
     "JOBS_FILE",
 ]
