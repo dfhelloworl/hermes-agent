@@ -1219,30 +1219,34 @@ class GatewayRunner:
 
     # -------- /queue FIFO helpers --------------------------------------
     # /queue must produce one full agent turn per invocation, in FIFO
-    # order, with no merging.  The adapter's _pending_messages dict is a
-    # single "next-up" slot (shared with photo-burst follow-ups), so we
-    # use it for the head of the queue and an overflow list for the
-    # tail.  Enqueue puts new items in the slot when free, otherwise in
-    # the overflow.  Promotion (called after each run's drain) moves the
-    # next overflow item into the slot so the following recursion picks
-    # it up.  Clearing happens on /new and /reset via
-    # _handle_reset_command.
+    # order, with no merging.
+    #
+    # IMPORTANT: _queued_events is the exclusive storage for /queue commands.
+    # We NEVER use adapter._pending_messages for /queue items, because that
+    # slot is shared with:
+    #   - Regular user messages (which trigger interrupt)
+    #   - Photo-burst follow-ups
+    #   - Voice message follow-ups
+    #
+    # This separation ensures:
+    #   - /queue list only shows explicitly queued items
+    #   - /queue clear only removes explicitly queued items
+    #   - Non-/queue messages in the slot are not affected
+    #
+    # Drain/promotion logic handles the handoff: _promote_queued_event will
+    # either return the overflow head directly (when slot is empty) or stage
+    # it in the slot (when slot is occupied by a non-/queue message).
 
-    def _enqueue_fifo(self, session_key: str, queued_event: "MessageEvent", adapter: Any) -> None:
-        """Append a /queue event to the FIFO chain for a session."""
-        if adapter is None:
-            return
-        pending_slot = getattr(adapter, "_pending_messages", None)
-        if pending_slot is None:
-            return
+    def _enqueue_fifo(self, session_key: str, queued_event: "MessageEvent", adapter: Any = None) -> None:
+        """Append a /queue event to the FIFO chain for a session.
+        Always appends to _queued_events; never touches adapter._pending_messages.
+        The adapter parameter is accepted for backward compatibility but unused.
+        """
         queued_events = getattr(self, "_queued_events", None)
         if queued_events is None:
             queued_events = {}
             self._queued_events = queued_events
-        if session_key in pending_slot:
-            queued_events.setdefault(session_key, []).append(queued_event)
-        else:
-            pending_slot[session_key] = queued_event
+        queued_events.setdefault(session_key, []).append(queued_event)
 
     def _promote_queued_event(
         self,
@@ -1280,24 +1284,19 @@ class GatewayRunner:
         return pending_event
 
     def _queue_depth(self, session_key: str, *, adapter: Any = None) -> int:
-        """Total pending /queue items for a session — slot + overflow."""
+        """Total pending /queue items for a session.
+        Only counts _queued_events; adapter._pending_messages is not touched
+        because it may contain non-/queue messages (regular interrupt follow-ups, etc.).
+        """
         queued_events = getattr(self, "_queued_events", None) or {}
-        depth = len(queued_events.get(session_key, []))
-        if adapter is not None and session_key in getattr(adapter, "_pending_messages", {}):
-            depth += 1
-        return depth
+        return len(queued_events.get(session_key, []))
 
     def _list_queued_events(self, session_key: str, *, adapter: Any = None) -> List[str]:
         """Return the text of all queued items for a session in FIFO order.
-        Returns [slot.text] + overflow.texts.
+        Only reads from _queued_events; adapter._pending_messages is not touched
+        because it may contain non-/queue messages.
         """
         result: List[str] = []
-        if adapter is not None:
-            pending_slot = getattr(adapter, "_pending_messages", None)
-            if pending_slot is not None and session_key in pending_slot:
-                slot_evt = pending_slot[session_key]
-                if hasattr(slot_evt, "text") and slot_evt.text:
-                    result.append(slot_evt.text)
         queued_events = getattr(self, "_queued_events", None) or {}
         overflow = queued_events.get(session_key, [])
         for evt in overflow:
@@ -1307,17 +1306,14 @@ class GatewayRunner:
 
     def _clear_queued_events(self, session_key: str, *, adapter: Any = None) -> int:
         """Clear all queued items for a session.
+        Only clears _queued_events; adapter._pending_messages is not touched
+        because it may contain non-/queue messages.
         Returns the number of items cleared.
         """
         cleared = 0
-        if adapter is not None:
-            pending_slot = getattr(adapter, "_pending_messages", None)
-            if pending_slot is not None and session_key in pending_slot:
-                del pending_slot[session_key]
-                cleared += 1
         queued_events = getattr(self, "_queued_events", None) or {}
         if session_key in queued_events:
-            cleared += len(queued_events[session_key])
+            cleared = len(queued_events[session_key])
             del queued_events[session_key]
         return cleared
 
