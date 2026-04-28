@@ -646,6 +646,9 @@ _BUILTIN_SKINS: Dict[str, Dict[str, Any]] = {
 _active_skin: Optional[SkinConfig] = None
 _active_skin_name: str = "default"
 
+_preview_original_skin_name: Optional[str] = None
+_is_in_preview_mode: bool = False
+
 
 def _skins_dir() -> Path:
     """User skins directory."""
@@ -758,6 +761,54 @@ def set_active_skin(name: str) -> SkinConfig:
 def get_active_skin_name() -> str:
     """Get the name of the currently active skin."""
     return _active_skin_name
+
+
+def is_in_preview_mode() -> bool:
+    """Check if currently in skin preview mode."""
+    return _is_in_preview_mode
+
+
+def get_preview_original_skin_name() -> Optional[str]:
+    """Get the original skin name before preview mode started."""
+    return _preview_original_skin_name
+
+
+def start_skin_preview(preview_skin_name: str) -> SkinConfig:
+    """Start a skin preview session.
+
+    Saves the current skin as the original, switches to the preview skin,
+    and marks the session as being in preview mode.
+
+    Returns the new preview SkinConfig.
+    """
+    global _preview_original_skin_name, _is_in_preview_mode
+
+    if not _is_in_preview_mode:
+        _preview_original_skin_name = _active_skin_name
+
+    _is_in_preview_mode = True
+    return set_active_skin(preview_skin_name)
+
+
+def revert_skin_preview() -> Tuple[bool, Optional[str]]:
+    """Revert from preview mode back to the original skin.
+
+    Returns (success, original_skin_name).
+    If not in preview mode, returns (False, None).
+    """
+    global _preview_original_skin_name, _is_in_preview_mode
+
+    if not _is_in_preview_mode:
+        return False, None
+
+    original_name = _preview_original_skin_name
+    if original_name:
+        set_active_skin(original_name)
+
+    _is_in_preview_mode = False
+    _preview_original_skin_name = None
+
+    return True, original_name
 
 
 def init_skin_from_config(config: dict) -> None:

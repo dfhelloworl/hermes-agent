@@ -2175,6 +2175,10 @@ class HermesCLI:
         self._background_tasks: Dict[str, threading.Thread] = {}
         self._background_task_counter = 0
 
+        # Skin preview timer (for --preview mode)
+        self._skin_preview_timer: Optional[threading.Timer] = None
+        self._skin_preview_timer_lock = threading.Lock()
+
     def _invalidate(self, min_interval: float = 0.25) -> None:
         """Throttled UI repaint — prevents terminal blinking on slow/SSH connections."""
         now = time.monotonic()
@@ -6739,46 +6743,148 @@ class HermesCLI:
             print("   status       Show current browser mode")
             print()
 
+    def _cancel_skin_preview_timer(self) -> bool:
+        """Cancel the skin preview timer if it exists.
+
+        Returns True if a timer was cancelled, False otherwise.
+        """
+        with self._skin_preview_timer_lock:
+            if self._skin_preview_timer is not None:
+                self._skin_preview_timer.cancel()
+                self._skin_preview_timer = None
+                return True
+            return False
+
+    def _start_skin_preview_timer(self, duration_seconds: int = 60) -> None:
+        """Start the skin preview timer.
+
+        After the duration, reverts to the original skin and prints a message.
+        """
+        def _revert_callback():
+            try:
+                from hermes_cli.skin_engine import (
+                    revert_skin_preview,
+                    is_in_preview_mode,
+                    get_preview_original_skin_name,
+                )
+                if is_in_preview_mode():
+                    original_name = get_preview_original_skin_name()
+                    revert_skin_preview()
+                    _ACCENT.reset()
+                    _DIM.reset()
+                    self._apply_tui_skin_style()
+                    print(f"\n  ⏱ Preview expired. Reverted to skin: {original_name or 'default'}")
+            except Exception:
+                pass
+
+        with self._skin_preview_timer_lock:
+            self._cancel_skin_preview_timer()
+            self._skin_preview_timer = threading.Timer(duration_seconds, _revert_callback)
+            self._skin_preview_timer.daemon = True
+            self._skin_preview_timer.start()
+
     def _handle_skin_command(self, cmd: str):
-        """Handle /skin [name] — show or change the display skin."""
+        """Handle /skin [name] [--preview] or /skin --revert — show or change the display skin.
+
+        Usage:
+            /skin                    List available skins and show current
+            /skin <name>            Switch to skin and save to config
+            /skin <name> --preview  Preview skin for 60 seconds, then auto-revert
+            /skin --revert          Revert from preview mode immediately
+        """
         try:
-            from hermes_cli.skin_engine import list_skins, set_active_skin, get_active_skin_name
+            from hermes_cli.skin_engine import (
+                list_skins,
+                set_active_skin,
+                get_active_skin_name,
+                start_skin_preview,
+                revert_skin_preview,
+                is_in_preview_mode,
+                get_preview_original_skin_name,
+            )
         except ImportError:
             print("Skin engine not available.")
             return
 
-        parts = cmd.strip().split(maxsplit=1)
-        if len(parts) < 2 or not parts[1].strip():
-            # Show current skin and list available
+        parts = cmd.strip().split()
+        if len(parts) < 2:
             current = get_active_skin_name()
             skins = list_skins()
-            print(f"\n  Current skin: {current}")
+            preview_status = ""
+            if is_in_preview_mode():
+                original = get_preview_original_skin_name()
+                preview_status = f" (previewing, will revert to: {original or 'default'})"
+            print(f"\n  Current skin: {current}{preview_status}")
             print("  Available skins:")
             for s in skins:
                 marker = " ●" if s["name"] == current else "  "
                 source = f" ({s['source']})" if s["source"] == "user" else ""
                 print(f"   {marker} {s['name']}{source} — {s['description']}")
-            print("\n  Usage: /skin <name>")
+            print("\n  Usage:")
+            print("    /skin <name>             Switch to skin (saved to config)")
+            print("    /skin <name> --preview   Preview skin for 60 seconds, then auto-revert")
+            print("    /skin --revert           Revert from preview mode immediately")
             print(f"  Custom skins: drop a YAML file in {display_hermes_home()}/skins/\n")
             return
 
-        new_skin = parts[1].strip().lower()
+        args = parts[1:]
+
+        if "--revert" in args or "-revert" in args:
+            if is_in_preview_mode():
+                self._cancel_skin_preview_timer()
+                original_name = get_preview_original_skin_name()
+                revert_skin_preview()
+                _ACCENT.reset()
+                _DIM.reset()
+                print(f"  Reverted to skin: {original_name or 'default'}")
+                if self._apply_tui_skin_style():
+                    print("  Prompt + TUI colors updated.")
+            else:
+                print("  Not in preview mode. Use /skin <name> --preview to start a preview.")
+            return
+
+        is_preview = "--preview" in args or "-preview" in args
+        skin_name = None
+        for arg in args:
+            if arg not in ("--preview", "-preview", "--revert", "-revert"):
+                skin_name = arg.lower()
+                break
+
+        if not skin_name:
+            print("  Usage: /skin <name> [--preview] or /skin --revert")
+            return
+
         available = {s["name"] for s in list_skins()}
-        if new_skin not in available:
-            print(f"  Unknown skin: {new_skin}")
+        if skin_name not in available:
+            print(f"  Unknown skin: {skin_name}")
             print(f"  Available: {', '.join(sorted(available))}")
             return
 
-        set_active_skin(new_skin)
-        _ACCENT.reset()  # Re-resolve ANSI color for the new skin
-        _DIM.reset()     # Re-resolve dim/secondary ANSI color for the new skin
-        if save_config_value("display.skin", new_skin):
-            print(f"  Skin set to: {new_skin} (saved)")
+        if is_preview:
+            self._cancel_skin_preview_timer()
+            start_skin_preview(skin_name)
+            _ACCENT.reset()
+            _DIM.reset()
+            self._start_skin_preview_timer(60)
+            original = get_preview_original_skin_name()
+            print(f"  Previewing skin: {skin_name}")
+            print(f"  Will auto-revert to: {original or 'default'} in 60 seconds")
+            print("  Use /skin --revert to revert immediately")
+            print("  Note: banner colors will update on next session start.")
+            if self._apply_tui_skin_style():
+                print("  Prompt + TUI colors updated.")
         else:
-            print(f"  Skin set to: {new_skin}")
-        print("  Note: banner colors will update on next session start.")
-        if self._apply_tui_skin_style():
-            print("  Prompt + TUI colors updated.")
+            self._cancel_skin_preview_timer()
+            set_active_skin(skin_name)
+            _ACCENT.reset()
+            _DIM.reset()
+            if save_config_value("display.skin", skin_name):
+                print(f"  Skin set to: {skin_name} (saved)")
+            else:
+                print(f"  Skin set to: {skin_name}")
+            print("  Note: banner colors will update on next session start.")
+            if self._apply_tui_skin_style():
+                print("  Prompt + TUI colors updated.")
 
     def _toggle_verbose(self):
         """Cycle tool progress mode: off → new → all → verbose → off."""
