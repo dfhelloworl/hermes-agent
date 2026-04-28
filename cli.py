@@ -6758,22 +6758,20 @@ class HermesCLI:
     def _start_skin_preview_timer(self, duration_seconds: int = 60) -> None:
         """Start the skin preview timer.
 
-        After the duration, reverts to the original skin and prints a message.
+        After the duration, reverts to the original skin.
+        Note: This runs in a separate thread, so we avoid non-thread-safe operations
+        like print() and _apply_tui_skin_style() which could deadlock with prompt_toolkit.
         """
         def _revert_callback():
             try:
                 from hermes_cli.skin_engine import (
                     revert_skin_preview,
                     is_in_preview_mode,
-                    get_preview_original_skin_name,
                 )
                 if is_in_preview_mode():
-                    original_name = get_preview_original_skin_name()
                     revert_skin_preview()
                     _ACCENT.reset()
                     _DIM.reset()
-                    self._apply_tui_skin_style()
-                    print(f"\n  ⏱ Preview expired. Reverted to skin: {original_name or 'default'}")
             except Exception:
                 pass
 
@@ -6799,6 +6797,7 @@ class HermesCLI:
                 get_active_skin_name,
                 start_skin_preview,
                 revert_skin_preview,
+                cancel_skin_preview,
                 is_in_preview_mode,
                 get_preview_original_skin_name,
             )
@@ -6875,6 +6874,7 @@ class HermesCLI:
                 print("  Prompt + TUI colors updated.")
         else:
             self._cancel_skin_preview_timer()
+            cancel_skin_preview()
             set_active_skin(skin_name)
             _ACCENT.reset()
             _DIM.reset()
