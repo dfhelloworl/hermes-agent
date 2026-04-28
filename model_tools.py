@@ -683,3 +683,12 @@ def check_toolset_requirements() -> Dict[str, bool]:
 def check_tool_availability(quiet: bool = False) -> Tuple[List[str], List[dict]]:
     """Return (available_toolsets, unavailable_info)."""
     return registry.check_tool_availability(quiet=quiet)
+
+
+def get_tool_metadata(tool_name: str) -> Optional[dict]:
+    """Return metadata for a tool, including deprecated status.
+
+    Returns a dict with fields like ``deprecated``, or None if the tool
+    is not registered.
+    """
+    return registry.get_tool_metadata(tool_name)
