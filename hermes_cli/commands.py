@@ -50,6 +50,7 @@ class CommandDef:
     cli_only: bool = False             # only available in CLI
     gateway_only: bool = False         # only available in gateway/messaging
     gateway_config_gate: str | None = None  # config dotpath; when truthy, overrides cli_only for gateway
+    hide_from_menu: bool = False         # hide from Telegram/Discord bot command menu
 
 
 # ---------------------------------------------------------------------------
@@ -78,11 +79,12 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="[number]"),
     CommandDef("snapshot", "Create or restore state snapshots of Hermes config/state", "Session",
                cli_only=True, aliases=("snap",), args_hint="[create|restore <id>|prune]"),
-    CommandDef("stop", "Kill all running background processes", "Session"),
+    CommandDef("stop", "Kill all running background processes", "Session",
+               hide_from_menu=True),
     CommandDef("approve", "Approve a pending dangerous command", "Session",
-               gateway_only=True, args_hint="[session|always]"),
+               gateway_only=True, args_hint="[session|always]", hide_from_menu=True),
     CommandDef("deny", "Deny a pending dangerous command", "Session",
-               gateway_only=True),
+               gateway_only=True, hide_from_menu=True),
     CommandDef("background", "Run a prompt in the background", "Session",
                aliases=("bg", "btw"), args_hint="<prompt>"),
     CommandDef("agents", "Show active agents and running tasks", "Session",
@@ -434,11 +436,16 @@ def telegram_bot_commands() -> list[tuple[str, str]]:
 
     Plugin-registered slash commands are included so plugins get native
     autocomplete in Telegram without touching core code.
+
+    Commands marked ``hide_from_menu=True`` are excluded from the menu (they
+    remain dispatchable -- just not shown to users who browse the menu).
     """
     overrides = _resolve_config_gates()
     result: list[tuple[str, str]] = []
     for cmd in COMMAND_REGISTRY:
         if not _is_gateway_available(cmd, overrides):
+            continue
+        if cmd.hide_from_menu:
             continue
         tg_name = _sanitize_telegram_name(cmd.name)
         if tg_name:
