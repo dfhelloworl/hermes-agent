@@ -4396,6 +4396,8 @@ class HermesCLI:
     
     def show_tools(self):
         """Display available tools with kawaii ASCII art."""
+        from tools.registry import registry
+
         tools = get_tool_definitions(enabled_toolsets=self.enabled_toolsets, quiet_mode=True)
         
         if not tools:
@@ -4424,13 +4426,16 @@ class HermesCLI:
             desc = desc.split("\n")[0]
             if ". " in desc:
                 desc = desc[:desc.index(". ") + 1]
-            toolsets[toolset].append((name, desc))
+            entry = registry.get_entry(name)
+            deprecated = entry.deprecated if entry else None
+            toolsets[toolset].append((name, desc, deprecated))
         
         # Display by toolset
         for toolset in sorted(toolsets.keys()):
             print(f"  [{toolset}]")
-            for name, desc in toolsets[toolset]:
-                print(f"    * {name:<20} - {desc}")
+            for name, desc, deprecated in toolsets[toolset]:
+                deprecated_mark = " [DEPRECATED]" if deprecated else ""
+                print(f"    * {name:<20}{deprecated_mark} - {desc}")
             print()
         
         print(f"  Total: {len(tools)} tools  ヽ(^o^)ノ")

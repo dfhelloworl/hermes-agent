@@ -25,12 +25,15 @@ import asyncio
 import logging
 import threading
 import time
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple, Set
 
 from tools.registry import discover_builtin_tools, registry
 from toolsets import resolve_toolset, validate_toolset
 
 logger = logging.getLogger(__name__)
+
+_deprecated_warned: Set[str] = set()
+_deprecated_warned_lock = threading.Lock()
 
 
 # =============================================================================
@@ -519,6 +522,18 @@ def handle_function_call(
     """
     # Coerce string arguments to their schema-declared types (e.g. "42"→42)
     function_args = coerce_tool_args(function_name, function_args)
+
+    # Warn on first use of deprecated tools (process-level, thread-safe)
+    entry = registry.get_entry(function_name)
+    if entry and entry.deprecated:
+        with _deprecated_warned_lock:
+            if function_name not in _deprecated_warned:
+                _deprecated_warned.add(function_name)
+                logger.warning(
+                    "Tool '%s' is deprecated: %s",
+                    function_name,
+                    entry.deprecated,
+                )
 
     try:
         if function_name in _AGENT_LOOP_TOOLS:
