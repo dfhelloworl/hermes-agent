@@ -4464,6 +4464,7 @@ def _(rid, params: dict) -> dict:
 def _(rid, params: dict) -> dict:
     try:
         from model_tools import get_toolset_for_tool, get_tool_definitions
+        from tools.registry import registry
 
         session = _sessions.get(params.get("session_id", ""))
         enabled = (
@@ -4479,10 +4480,13 @@ def _(rid, params: dict) -> dict:
             desc = str(tool["function"].get("description", "") or "").split("\n")[0]
             if ". " in desc:
                 desc = desc[: desc.index(". ") + 1]
+            entry = registry.get_entry(name)
+            deprecated = entry.deprecated if entry else None
             sections.setdefault(get_toolset_for_tool(name) or "unknown", []).append(
                 {
                     "name": name,
                     "description": desc,
+                    "deprecated": deprecated,
                 }
             )
 

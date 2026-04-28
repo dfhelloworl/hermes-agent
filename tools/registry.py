@@ -14,6 +14,8 @@ Import chain (circular-import safe):
     run_agent.py, cli.py, batch_runner.py, etc.
 """
 
+from __future__ import annotations
+
 import ast
 import importlib
 import json
@@ -79,12 +81,12 @@ class ToolEntry:
     __slots__ = (
         "name", "toolset", "schema", "handler", "check_fn",
         "requires_env", "is_async", "description", "emoji",
-        "max_result_size_chars",
+        "max_result_size_chars", "deprecated",
     )
 
     def __init__(self, name, toolset, schema, handler, check_fn,
                  requires_env, is_async, description, emoji,
-                 max_result_size_chars=None):
+                 max_result_size_chars=None, deprecated=None):
         self.name = name
         self.toolset = toolset
         self.schema = schema
@@ -95,6 +97,7 @@ class ToolEntry:
         self.description = description
         self.emoji = emoji
         self.max_result_size_chars = max_result_size_chars
+        self.deprecated = deprecated
 
 
 class ToolRegistry:
@@ -185,6 +188,7 @@ class ToolRegistry:
         description: str = "",
         emoji: str = "",
         max_result_size_chars: int | float | None = None,
+        deprecated: str | None = None,
     ):
         """Register a tool.  Called at module-import time by each tool file."""
         with self._lock:
@@ -222,6 +226,7 @@ class ToolRegistry:
                 description=description or schema.get("description", ""),
                 emoji=emoji,
                 max_result_size_chars=max_result_size_chars,
+                deprecated=deprecated,
             )
             if check_fn and toolset not in self._toolset_checks:
                 self._toolset_checks[toolset] = check_fn
@@ -431,6 +436,22 @@ class ToolRegistry:
                     "tools": [e.name for e in entries if e.toolset == ts],
                 })
         return available, unavailable
+
+    def get_tool_metadata(self, name: str) -> Optional[dict]:
+        """Return metadata for a tool, including deprecated status.
+
+        Returns a dict with fields like ``deprecated``, or None if the tool
+        is not registered.
+        """
+        entry = self.get_entry(name)
+        if not entry:
+            return None
+        return {
+            "name": entry.name,
+            "toolset": entry.toolset,
+            "description": entry.description,
+            "deprecated": entry.deprecated,
+        }
 
 
 # Module-level singleton
