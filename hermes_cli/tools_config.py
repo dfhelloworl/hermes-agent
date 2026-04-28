@@ -2211,6 +2211,20 @@ def _apply_mcp_change(config: dict, targets: List[str], action: str) -> Set[str]
     return failed_servers
 
 
+def _get_deprecated_tools_for_toolset(ts_key: str) -> List[tuple]:
+    """Return list of (tool_name, deprecated_msg) for deprecated tools in a toolset."""
+    from toolsets import resolve_toolset
+    from tools.registry import registry
+
+    deprecated_tools = []
+    tool_names = resolve_toolset(ts_key)
+    for tool_name in tool_names:
+        meta = registry.get_tool_metadata(tool_name)
+        if meta and meta.get("deprecated"):
+            deprecated_tools.append((tool_name, meta["deprecated"]))
+    return deprecated_tools
+
+
 def _print_tools_list(enabled_toolsets: set, mcp_servers: dict, platform: str = "cli"):
     """Print a summary of enabled/disabled toolsets and MCP tool filters."""
     effective_all = _get_effective_configurable_toolsets()
@@ -2227,6 +2241,10 @@ def _print_tools_list(enabled_toolsets: set, mcp_servers: dict, platform: str = 
         status = (color("✓ enabled", Colors.GREEN) if ts_key in enabled_toolsets
                   else color("✗ disabled", Colors.RED))
         print(f"  {status}  {ts_key}  {color(label, Colors.DIM)}")
+        
+        deprecated_tools = _get_deprecated_tools_for_toolset(ts_key)
+        for tool_name, deprecated_msg in deprecated_tools:
+            print(f"       {color('⚠️ DEPRECATED', Colors.YELLOW)}  {tool_name}: {deprecated_msg}")
 
     # Plugin toolsets
     plugin_entries = [(k, l) for k, l, _ in effective if k not in builtin_keys]
@@ -2237,6 +2255,10 @@ def _print_tools_list(enabled_toolsets: set, mcp_servers: dict, platform: str = 
             status = (color("✓ enabled", Colors.GREEN) if ts_key in enabled_toolsets
                       else color("✗ disabled", Colors.RED))
             print(f"  {status}  {ts_key}  {color(label, Colors.DIM)}")
+            
+            deprecated_tools = _get_deprecated_tools_for_toolset(ts_key)
+            for tool_name, deprecated_msg in deprecated_tools:
+                print(f"       {color('⚠️ DEPRECATED', Colors.YELLOW)}  {tool_name}: {deprecated_msg}")
 
     if mcp_servers:
         print()
