@@ -798,6 +798,9 @@ class GatewayRunner:
         # Track background tasks to prevent garbage collection mid-execution
         self._background_tasks: set = set()
 
+        # Skin preview timer (asyncio task for --preview mode)
+        self._skin_preview_task: Optional[asyncio.Task] = None
+
 
     def _warn_if_docker_media_delivery_is_risky(self) -> None:
         """Warn when Docker-backed gateways lack an explicit export mount.
@@ -3964,6 +3967,9 @@ class GatewayRunner:
         if canonical == "personality":
             return await self._handle_personality_command(event)
 
+        if canonical == "skin":
+            return await self._handle_skin_command(event)
+
         if canonical == "retry":
             return await self._handle_retry_command(event)
         
@@ -6201,7 +6207,142 @@ class GatewayRunner:
 
         available = "`none`, " + ", ".join(f"`{n}`" for n in personalities)
         return f"Unknown personality: `{args}`\n\nAvailable: {available}"
-    
+
+    async def _skin_preview_timeout_task(self, duration_seconds: int, event_source) -> None:
+        """Async task that reverts skin preview after timeout."""
+        try:
+            await asyncio.sleep(duration_seconds)
+            from hermes_cli.skin_engine import (
+                revert_skin_preview,
+                is_in_preview_mode,
+                get_preview_original_skin_name,
+            )
+            if is_in_preview_mode():
+                original_name = get_preview_original_skin_name()
+                revert_skin_preview()
+                self._skin_preview_task = None
+                timeout_msg = f"⏱ Skin preview expired. Reverted to: {original_name or 'default'}"
+                try:
+                    from gateway.platforms.base import MessageBuilder
+                    builder = MessageBuilder()
+                    builder.text(timeout_msg)
+                    await self._reply(event_source, builder.build())
+                except Exception:
+                    logger.debug("Failed to send skin preview timeout message")
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.debug("Skin preview timeout task error: %s", e)
+
+    def _cancel_skin_preview_task(self) -> bool:
+        """Cancel the skin preview task if it exists.
+
+        Returns True if a task was cancelled, False otherwise.
+        """
+        if self._skin_preview_task is not None:
+            self._skin_preview_task.cancel()
+            self._skin_preview_task = None
+            return True
+        return False
+
+    async def _handle_skin_command(self, event: MessageEvent) -> str:
+        """Handle /skin command - list, switch, or preview display skins.
+
+        Usage:
+            /skin                    List available skins
+            /skin <name>            Switch to skin and save to config
+            /skin <name> --preview  Preview skin for 60 seconds, then auto-revert
+            /skin --revert          Revert from preview mode immediately
+        """
+        try:
+            from hermes_cli.skin_engine import (
+                list_skins,
+                set_active_skin,
+                get_active_skin_name,
+                start_skin_preview,
+                revert_skin_preview,
+                is_in_preview_mode,
+                get_preview_original_skin_name,
+            )
+            from hermes_cli.config import save_config_value
+        except ImportError:
+            return "⚠️ Skin engine not available."
+
+        args_str = event.get_command_args().strip()
+        args = args_str.split() if args_str else []
+
+        if not args:
+            current = get_active_skin_name()
+            skins = list_skins()
+            preview_status = ""
+            if is_in_preview_mode():
+                original = get_preview_original_skin_name()
+                preview_status = f"\n*(previewing, will revert to: {original or 'default'})*"
+            lines = ["🎨 **Available Skins**\n"]
+            lines.append(f"**Current:** `{current}`{preview_status}")
+            lines.append("")
+            for s in skins:
+                marker = "● " if s["name"] == current else "  "
+                source = f" ({s['source']})" if s["source"] == "user" else ""
+                lines.append(f"• `{s['name']}`{source} — {s['description']}")
+            lines.append("")
+            lines.append("**Usage:**")
+            lines.append("• `/skin <name>` — Switch to skin (saved to config)")
+            lines.append("• `/skin <name> --preview` — Preview skin for 60 seconds")
+            lines.append("• `/skin --revert` — Revert from preview immediately")
+            return "\n".join(lines)
+
+        if "--revert" in args or "-revert" in args:
+            if is_in_preview_mode():
+                self._cancel_skin_preview_task()
+                original_name = get_preview_original_skin_name()
+                revert_skin_preview()
+                return f"↩️ Reverted to skin: `{original_name or 'default'}`"
+            else:
+                return "Not in preview mode. Use `/skin <name> --preview` to start a preview."
+
+        is_preview = "--preview" in args or "-preview" in args
+        skin_name = None
+        for arg in args:
+            if arg not in ("--preview", "-preview", "--revert", "-revert"):
+                skin_name = arg.lower()
+                break
+
+        if not skin_name:
+            return "Usage: `/skin <name> [--preview]` or `/skin --revert`"
+
+        available = {s["name"] for s in list_skins()}
+        if skin_name not in available:
+            available_list = ", ".join(f"`{n}`" for n in sorted(available))
+            return f"Unknown skin: `{skin_name}`\n\nAvailable: {available_list}"
+
+        if is_preview:
+            self._cancel_skin_preview_task()
+            start_skin_preview(skin_name)
+            original = get_preview_original_skin_name()
+
+            async def _timeout_task():
+                await self._skin_preview_timeout_task(60, event.source)
+
+            self._skin_preview_task = asyncio.create_task(_timeout_task())
+            self._background_tasks.add(self._skin_preview_task)
+            self._skin_preview_task.add_done_callback(self._background_tasks.discard)
+
+            lines = [
+                f"👀 Previewing skin: `{skin_name}`",
+                f"Will auto-revert to: `{original or 'default'}` in 60 seconds",
+                "",
+                "Use `/skin --revert` to revert immediately.",
+            ]
+            return "\n".join(lines)
+        else:
+            self._cancel_skin_preview_task()
+            set_active_skin(skin_name)
+            if save_config_value("display.skin", skin_name):
+                return f"🎨 Skin set to: `{skin_name}` (saved)"
+            else:
+                return f"🎨 Skin set to: `{skin_name}`"
+
     async def _handle_retry_command(self, event: MessageEvent) -> str:
         """Handle /retry command - re-send the last user message."""
         source = event.source
