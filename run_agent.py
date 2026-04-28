@@ -8398,13 +8398,13 @@ class AIAgent:
             if not isinstance(function_args, dict):
                 function_args = {}
 
-            # Checkpoint for file-mutating tools
+            # Checkpoint for file-mutating tools - stage before write
             if function_name in ("write_file", "patch") and self._checkpoint_mgr.enabled:
                 try:
                     file_path = function_args.get("path", "")
                     if file_path:
                         work_dir = self._checkpoint_mgr.get_working_dir_for_path(file_path)
-                        self._checkpoint_mgr.ensure_checkpoint(work_dir, f"before {function_name}")
+                        self._checkpoint_mgr.stage_checkpoint(work_dir)
                 except Exception:
                     pass
 
@@ -8645,6 +8645,30 @@ class AIAgent:
             }
             messages.append(tool_msg)
 
+            # ── Checkpoint commit/discard for file-mutating tools ──────
+            if name in ("write_file", "patch") and self._checkpoint_mgr.enabled:
+                try:
+                    if r is None:
+                        file_path_for_cp = args.get("path", "")
+                        if file_path_for_cp:
+                            work_dir_for_cp = self._checkpoint_mgr.get_working_dir_for_path(file_path_for_cp)
+                            self._checkpoint_mgr.discard_staged(work_dir_for_cp)
+                    else:
+                        file_path_for_cp = function_args.get("path", "")
+                        if file_path_for_cp:
+                            work_dir_for_cp = self._checkpoint_mgr.get_working_dir_for_path(file_path_for_cp)
+                            if is_error:
+                                self._checkpoint_mgr.discard_staged(work_dir_for_cp)
+                            else:
+                                self._checkpoint_mgr.commit_checkpoint(
+                                    work_dir_for_cp,
+                                    task_id=effective_task_id,
+                                    file_path=file_path_for_cp,
+                                    reason=f"after {name}"
+                                )
+                except Exception:
+                    pass
+
             # ── Per-tool /steer drain ───────────────────────────────────
             # Same as the sequential path: drain between each collected
             # result so the steer lands as early as possible.
@@ -8750,15 +8774,13 @@ class AIAgent:
                 except Exception as cb_err:
                     logging.debug(f"Tool start callback error: {cb_err}")
 
-            # Checkpoint: snapshot working dir before file-mutating tools
+            # Checkpoint: stage working dir before file-mutating tools
             if _block_msg is None and function_name in ("write_file", "patch") and self._checkpoint_mgr.enabled:
                 try:
                     file_path = function_args.get("path", "")
                     if file_path:
                         work_dir = self._checkpoint_mgr.get_working_dir_for_path(file_path)
-                        self._checkpoint_mgr.ensure_checkpoint(
-                            work_dir, f"before {function_name}"
-                        )
+                        self._checkpoint_mgr.stage_checkpoint(work_dir)
                 except Exception:
                     pass  # never block tool execution
 
@@ -8778,6 +8800,15 @@ class AIAgent:
 
             if _block_msg is not None:
                 # Tool blocked by plugin policy — return error without executing.
+                # Discard staged checkpoint if this was a file-mutating tool.
+                if function_name in ("write_file", "patch") and self._checkpoint_mgr.enabled:
+                    try:
+                        file_path_for_cp = function_args.get("path", "")
+                        if file_path_for_cp:
+                            work_dir_for_cp = self._checkpoint_mgr.get_working_dir_for_path(file_path_for_cp)
+                            self._checkpoint_mgr.discard_staged(work_dir_for_cp)
+                    except Exception:
+                        pass
                 function_result = json.dumps({"error": _block_msg}, ensure_ascii=False)
                 tool_duration = 0.0
             elif function_name == "todo":
@@ -8963,6 +8994,25 @@ class AIAgent:
             # Log tool errors to the persistent error log so [error] tags
             # in the UI always have a corresponding detailed entry on disk.
             _is_error_result, _ = _detect_tool_failure(function_name, function_result)
+
+            # ── Checkpoint commit/discard for file-mutating tools ──────
+            if function_name in ("write_file", "patch") and self._checkpoint_mgr.enabled:
+                try:
+                    file_path_for_cp = function_args.get("path", "")
+                    if file_path_for_cp:
+                        work_dir_for_cp = self._checkpoint_mgr.get_working_dir_for_path(file_path_for_cp)
+                        if _is_error_result:
+                            self._checkpoint_mgr.discard_staged(work_dir_for_cp)
+                        else:
+                            self._checkpoint_mgr.commit_checkpoint(
+                                work_dir_for_cp,
+                                task_id=effective_task_id,
+                                file_path=file_path_for_cp,
+                                reason=f"after {function_name}"
+                            )
+                except Exception:
+                    pass
+
             if _is_error_result:
                 logger.warning("Tool %s returned error (%.2fs): %s", function_name, tool_duration, result_preview)
             else:
