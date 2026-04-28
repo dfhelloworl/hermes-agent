@@ -6261,6 +6261,7 @@ class GatewayRunner:
                 get_active_skin_name,
                 start_skin_preview,
                 revert_skin_preview,
+                cancel_skin_preview,
                 is_in_preview_mode,
                 get_preview_original_skin_name,
             )
@@ -6337,6 +6338,7 @@ class GatewayRunner:
             return "\n".join(lines)
         else:
             self._cancel_skin_preview_task()
+            cancel_skin_preview()
             set_active_skin(skin_name)
             if save_config_value("display.skin", skin_name):
                 return f"🎨 Skin set to: `{skin_name}` (saved)"

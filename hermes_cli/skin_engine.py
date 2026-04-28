@@ -811,6 +811,28 @@ def revert_skin_preview() -> Tuple[bool, Optional[str]]:
     return True, original_name
 
 
+def cancel_skin_preview() -> Tuple[bool, Optional[str]]:
+    """Cancel preview mode WITHOUT reverting to the original skin.
+
+    This is used when the user explicitly switches to a new skin while
+    in preview mode - we want to clear the preview state but keep the
+    newly selected skin.
+
+    Returns (success, original_skin_name that would have been reverted to).
+    If not in preview mode, returns (False, None).
+    """
+    global _preview_original_skin_name, _is_in_preview_mode
+
+    if not _is_in_preview_mode:
+        return False, None
+
+    original_name = _preview_original_skin_name
+    _is_in_preview_mode = False
+    _preview_original_skin_name = None
+
+    return True, original_name
+
+
 def init_skin_from_config(config: dict) -> None:
     """Initialize the active skin from CLI config at startup.
 
