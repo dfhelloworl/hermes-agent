@@ -293,6 +293,7 @@ class CheckpointManager:
         self.max_snapshots = max_snapshots
         self._checkpointed_dirs: Set[str] = set()
         self._git_available: Optional[bool] = None  # lazy probe
+        self._staged_dirs: Set[str] = set()
 
     # ------------------------------------------------------------------
     # Turn lifecycle
@@ -301,6 +302,7 @@ class CheckpointManager:
     def new_turn(self) -> None:
         """Reset per-turn dedup.  Call at the start of each agent iteration."""
         self._checkpointed_dirs.clear()
+        self._staged_dirs.clear()
 
     # ------------------------------------------------------------------
     # Public API
@@ -341,6 +343,157 @@ class CheckpointManager:
         except Exception as e:
             logger.debug("Checkpoint failed (non-fatal): %s", e)
             return False
+
+    def stage_checkpoint(self, working_dir: str) -> bool:
+        """Stage the current state for a checkpoint (before write).
+
+        This is the first half of a two-phase checkpoint:
+        1. stage_checkpoint() - before write, saves current state to git index
+        2. commit_checkpoint() - after successful write, commits the staged state
+
+        Use this when you need to ensure the checkpoint captures the PRE-WRITE
+        state, but only want to create an actual checkpoint entry if the write
+        succeeds.
+
+        Returns True if staging succeeded, False otherwise.
+        Never raises - all errors are silently logged.
+        """
+        if not self.enabled:
+            return False
+
+        if self._git_available is None:
+            self._git_available = shutil.which("git") is not None
+            if not self._git_available:
+                logger.debug("Checkpoints disabled: git not found")
+        if not self._git_available:
+            return False
+
+        abs_dir = str(_normalize_path(working_dir))
+
+        if abs_dir in ("/", str(Path.home())):
+            logger.debug("Checkpoint stage skipped: directory too broad (%s)", abs_dir)
+            return False
+
+        if abs_dir in self._checkpointed_dirs:
+            logger.debug("Checkpoint stage skipped: already checkpointed this turn (%s)", abs_dir)
+            return False
+
+        if abs_dir in self._staged_dirs:
+            logger.debug("Checkpoint stage skipped: already staged this turn (%s)", abs_dir)
+            return False
+
+        shadow = _shadow_repo_path(abs_dir)
+
+        err = _init_shadow_repo(shadow, abs_dir)
+        if err:
+            logger.debug("Checkpoint stage init failed: %s", err)
+            return False
+
+        if _dir_file_count(abs_dir) > _MAX_FILES:
+            logger.debug("Checkpoint stage skipped: >%d files in %s", _MAX_FILES, abs_dir)
+            return False
+
+        ok, _, err = _run_git(
+            ["add", "-A"], shadow, abs_dir, timeout=_GIT_TIMEOUT * 2,
+        )
+        if not ok:
+            logger.debug("Checkpoint stage git-add failed: %s", err)
+            return False
+
+        self._staged_dirs.add(abs_dir)
+        logger.debug("Checkpoint staged for %s", abs_dir)
+        return True
+
+    def commit_checkpoint(self, working_dir: str, task_id: str = None,
+                          file_path: str = None, reason: str = "auto") -> bool:
+        """Commit a previously staged checkpoint (after successful write).
+
+        This is the second half of a two-phase checkpoint.
+        Creates an actual checkpoint entry only if:
+        1. stage_checkpoint() was previously called for this directory
+        2. There are actual changes to commit
+
+        The commit message will include task_id and file_path for traceability.
+
+        Returns True if a checkpoint was committed, False otherwise.
+        Never raises - all errors are silently logged.
+        """
+        if not self.enabled:
+            return False
+
+        if self._git_available is None:
+            self._git_available = shutil.which("git") is not None
+            if not self._git_available:
+                logger.debug("Checkpoints disabled: git not found")
+        if not self._git_available:
+            return False
+
+        abs_dir = str(_normalize_path(working_dir))
+
+        if abs_dir not in self._staged_dirs:
+            logger.debug("Checkpoint commit skipped: no staged changes for %s", abs_dir)
+            return False
+
+        if abs_dir in self._checkpointed_dirs:
+            logger.debug("Checkpoint commit skipped: already checkpointed this turn for %s", abs_dir)
+            self._staged_dirs.discard(abs_dir)
+            return False
+
+        shadow = _shadow_repo_path(abs_dir)
+
+        ok_diff, diff_out, _ = _run_git(
+            ["diff", "--cached", "--quiet"],
+            shadow,
+            abs_dir,
+            allowed_returncodes={1},
+        )
+        if ok_diff:
+            logger.debug("Checkpoint commit skipped: no changes to commit in %s", abs_dir)
+            self._staged_dirs.discard(abs_dir)
+            return False
+
+        full_reason = reason
+        if task_id or file_path:
+            parts = [reason]
+            if task_id:
+                parts.append(f"[task={task_id[:12]}]")
+            if file_path:
+                parts.append(f"[file={file_path}]")
+            full_reason = " ".join(parts)
+
+        ok, _, err = _run_git(
+            ["commit", "-m", full_reason, "--allow-empty-message", "--no-gpg-sign"],
+            shadow, abs_dir, timeout=_GIT_TIMEOUT * 2,
+        )
+        if not ok:
+            logger.debug("Checkpoint commit failed: %s", err)
+            self._staged_dirs.discard(abs_dir)
+            return False
+
+        self._staged_dirs.discard(abs_dir)
+        self._checkpointed_dirs.add(abs_dir)
+
+        logger.debug("Checkpoint committed in %s: %s", abs_dir, full_reason)
+
+        self._prune(shadow, abs_dir)
+
+        return True
+
+    def discard_staged(self, working_dir: str) -> None:
+        """Discard a previously staged checkpoint (on write failure).
+
+        Call this when a write operation fails, to clean up the staged state.
+        This ensures failed writes don't leave behind stale staged changes.
+        """
+        abs_dir = str(_normalize_path(working_dir))
+        self._staged_dirs.discard(abs_dir)
+
+        if self.enabled and self._git_available:
+            shadow = _shadow_repo_path(abs_dir)
+            if shadow.exists():
+                _run_git(["reset", "HEAD", "--quiet"], shadow, abs_dir)
+
+        logger.debug("Checkpoint staged changes discarded for %s", abs_dir)
 
     def list_checkpoints(self, working_dir: str) -> List[Dict]:
         """List available checkpoints for a directory.
