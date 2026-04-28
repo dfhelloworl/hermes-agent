@@ -6776,7 +6776,9 @@ class HermesCLI:
                 pass
 
         with self._skin_preview_timer_lock:
-            self._cancel_skin_preview_timer()
+            if self._skin_preview_timer is not None:
+                self._skin_preview_timer.cancel()
+                self._skin_preview_timer = None
             self._skin_preview_timer = threading.Timer(duration_seconds, _revert_callback)
             self._skin_preview_timer.daemon = True
             self._skin_preview_timer.start()
