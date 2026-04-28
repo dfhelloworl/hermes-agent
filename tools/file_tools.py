@@ -731,7 +731,7 @@ def _check_file_staleness(filepath: str, task_id: str) -> str | None:
     return None
 
 
-def write_file_tool(path: str, content: str, task_id: str = "default") -> str:
+def write_file_tool(path: str, content: str, task_id: str = "default", **kwargs) -> str:
     """Write content to a file."""
     sensitive_err = _check_sensitive_path(path, task_id)
     if sensitive_err:
@@ -741,10 +741,23 @@ def write_file_tool(path: str, content: str, task_id: str = "default") -> str:
             "Refusing to write internal read_file status text as file content. "
             "Re-read the file or reconstruct the intended file contents before writing."
         )
+
+    parent_agent = kwargs.get("parent_agent")
+    cp_mgr = getattr(parent_agent, "_checkpoint_mgr", None) if parent_agent else None
+    cp_enabled = cp_mgr and cp_mgr.enabled
+    cp_work_dir = None
+    cp_staged = False
+
     try:
-        # Resolve once for the registry lock + stale check.  Failures here
-        # fall back to the legacy path — write proceeds, per-task staleness
-        # check below still runs.
+        if cp_enabled:
+            try:
+                cp_work_dir = cp_mgr.get_working_dir_for_path(path)
+                cp_mgr.stage_checkpoint(cp_work_dir)
+                cp_staged = True
+            except Exception:
+                cp_staged = False
+                cp_work_dir = None
+
         try:
             _resolved = str(_resolve_path_for_task(path, task_id))
         except Exception:
@@ -758,14 +771,19 @@ def write_file_tool(path: str, content: str, task_id: str = "default") -> str:
             if stale_warning:
                 result_dict["_warning"] = stale_warning
             _update_read_timestamp(path, task_id)
+            if cp_enabled and cp_staged and cp_work_dir:
+                if result_dict.get("error"):
+                    cp_mgr.discard_staged(cp_work_dir)
+                else:
+                    cp_mgr.commit_checkpoint(
+                        cp_work_dir,
+                        task_id=task_id,
+                        file_path=path,
+                        reason="after write_file"
+                    )
             return json.dumps(result_dict, ensure_ascii=False)
 
-        # Serialize the read→modify→write region per-path so concurrent
-        # subagents can't interleave on the same file.  Different paths
-        # remain fully parallel.
         with file_state.lock_path(_resolved):
-            # Cross-agent staleness wins over per-task warning when both
-            # fire — its message names the sibling subagent.
             cross_warning = file_state.check_stale(task_id, _resolved)
             stale_warning = _check_file_staleness(path, task_id)
             file_ops = _get_file_ops(task_id)
@@ -774,13 +792,26 @@ def write_file_tool(path: str, content: str, task_id: str = "default") -> str:
             effective_warning = cross_warning or stale_warning
             if effective_warning:
                 result_dict["_warning"] = effective_warning
-            # Refresh stamps after the successful write so consecutive
-            # writes by this task don't trigger false staleness warnings.
             _update_read_timestamp(path, task_id)
             if not result_dict.get("error"):
                 file_state.note_write(task_id, _resolved)
+            if cp_enabled and cp_staged and cp_work_dir:
+                if result_dict.get("error"):
+                    cp_mgr.discard_staged(cp_work_dir)
+                else:
+                    cp_mgr.commit_checkpoint(
+                        cp_work_dir,
+                        task_id=task_id,
+                        file_path=path,
+                        reason="after write_file"
+                    )
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
+        if cp_enabled and cp_staged and cp_work_dir:
+            try:
+                cp_mgr.discard_staged(cp_work_dir)
+            except Exception:
+                pass
         if _is_expected_write_exception(e):
             logger.debug("write_file expected denial: %s: %s", type(e).__name__, e)
         else:
@@ -790,9 +821,8 @@ def write_file_tool(path: str, content: str, task_id: str = "default") -> str:
 
 def patch_tool(mode: str = "replace", path: str = None, old_string: str = None,
                new_string: str = None, replace_all: bool = False, patch: str = None,
-               task_id: str = "default") -> str:
+               task_id: str = "default", **kwargs) -> str:
     """Patch a file using replace mode or V4A patch format."""
-    # Check sensitive paths for both replace (explicit path) and V4A patch (extract paths)
     _paths_to_check = []
     if path:
         _paths_to_check.append(path)
@@ -804,10 +834,24 @@ def patch_tool(mode: str = "replace", path: str = None, old_string: str = None,
         sensitive_err = _check_sensitive_path(_p, task_id)
         if sensitive_err:
             return tool_error(sensitive_err)
+
+    parent_agent = kwargs.get("parent_agent")
+    cp_mgr = getattr(parent_agent, "_checkpoint_mgr", None) if parent_agent else None
+    cp_enabled = cp_mgr and cp_mgr.enabled
+    cp_work_dir = None
+    cp_staged = False
+    cp_primary_path = _paths_to_check[0] if _paths_to_check else path
+
     try:
-        # Resolve paths for locking.  Ordered + deduplicated so concurrent
-        # callers lock in the same order — prevents deadlock on overlapping
-        # multi-file V4A patches.
+        if cp_enabled and cp_primary_path:
+            try:
+                cp_work_dir = cp_mgr.get_working_dir_for_path(cp_primary_path)
+                cp_mgr.stage_checkpoint(cp_work_dir)
+                cp_staged = True
+            except Exception:
+                cp_staged = False
+                cp_work_dir = None
+
         _resolved_paths: list[str] = []
         _seen: set[str] = set()
         for _p in _paths_to_check:
@@ -820,16 +864,11 @@ def patch_tool(mode: str = "replace", path: str = None, old_string: str = None,
                 _seen.add(_r)
         _resolved_paths.sort()
 
-        # Acquire per-path locks in sorted order via ExitStack.  On single
-        # path this degenerates to one lock; on empty list (unresolvable)
-        # it's a no-op and execution falls through unchanged.
         from contextlib import ExitStack
         with ExitStack() as _locks:
             for _r in _resolved_paths:
                 _locks.enter_context(file_state.lock_path(_r))
 
-            # Collect warnings — cross-agent registry first (names sibling),
-            # then per-task tracker as a fallback.
             stale_warnings: list[str] = []
             _path_to_resolved: dict[str, str] = {}
             for _p in _paths_to_check:
@@ -847,32 +886,44 @@ def patch_tool(mode: str = "replace", path: str = None, old_string: str = None,
 
             if mode == "replace":
                 if not path:
+                    if cp_enabled and cp_staged and cp_work_dir:
+                        cp_mgr.discard_staged(cp_work_dir)
                     return tool_error("path required")
                 if old_string is None or new_string is None:
+                    if cp_enabled and cp_staged and cp_work_dir:
+                        cp_mgr.discard_staged(cp_work_dir)
                     return tool_error("old_string and new_string required")
                 result = file_ops.patch_replace(path, old_string, new_string, replace_all)
             elif mode == "patch":
                 if not patch:
+                    if cp_enabled and cp_staged and cp_work_dir:
+                        cp_mgr.discard_staged(cp_work_dir)
                     return tool_error("patch content required")
                 result = file_ops.patch_v4a(patch)
             else:
+                if cp_enabled and cp_staged and cp_work_dir:
+                    cp_mgr.discard_staged(cp_work_dir)
                 return tool_error(f"Unknown mode: {mode}")
 
             result_dict = result.to_dict()
             if stale_warnings:
                 result_dict["_warning"] = stale_warnings[0] if len(stale_warnings) == 1 else " | ".join(stale_warnings)
-            # Refresh stored timestamps for all successfully-patched paths so
-            # consecutive edits by this task don't trigger false warnings.
             if not result_dict.get("error"):
                 for _p in _paths_to_check:
                     _update_read_timestamp(_p, task_id)
                     _r = _path_to_resolved.get(_p)
                     if _r:
                         file_state.note_write(task_id, _r)
-        # Hint when old_string not found — saves iterations where the agent
-        # retries with stale content instead of re-reading the file.
-        # Suppressed when patch_replace already attached a rich "Did you mean?"
-        # snippet (which is strictly more useful than the generic hint).
+            if cp_enabled and cp_staged and cp_work_dir:
+                if result_dict.get("error"):
+                    cp_mgr.discard_staged(cp_work_dir)
+                else:
+                    cp_mgr.commit_checkpoint(
+                        cp_work_dir,
+                        task_id=task_id,
+                        file_path=cp_primary_path or path,
+                        reason="after patch"
+                    )
         if result_dict.get("error") and "Could not find" in str(result_dict["error"]):
             if "Did you mean one of these sections?" not in str(result_dict["error"]):
                 result_dict["_hint"] = (
@@ -881,6 +932,11 @@ def patch_tool(mode: str = "replace", path: str = None, old_string: str = None,
                 )
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
+        if cp_enabled and cp_staged and cp_work_dir:
+            try:
+                cp_mgr.discard_staged(cp_work_dir)
+            except Exception:
+                pass
         return tool_error(str(e))
 
 
@@ -1038,7 +1094,7 @@ def _handle_read_file(args, **kw):
 
 def _handle_write_file(args, **kw):
     tid = kw.get("task_id") or "default"
-    return write_file_tool(path=args.get("path", ""), content=args.get("content", ""), task_id=tid)
+    return write_file_tool(path=args.get("path", ""), content=args.get("content", ""), task_id=tid, **kw)
 
 
 def _handle_patch(args, **kw):
@@ -1046,7 +1102,8 @@ def _handle_patch(args, **kw):
     return patch_tool(
         mode=args.get("mode", "replace"), path=args.get("path"),
         old_string=args.get("old_string"), new_string=args.get("new_string"),
-        replace_all=args.get("replace_all", False), patch=args.get("patch"), task_id=tid)
+        replace_all=args.get("replace_all", False), patch=args.get("patch"),
+        task_id=tid, **kw)
 
 
 def _handle_search_files(args, **kw):
