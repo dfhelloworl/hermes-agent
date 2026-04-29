@@ -34,7 +34,7 @@ _HERMES_CORE_TOOLS = [
     # Terminal + process management
     "terminal", "process",
     # File manipulation
-    "read_file", "write_file", "patch", "search_files",
+    "read_file", "write_file", "patch", "search_files", "count_tokens_in_path",
     # Vision + image generation
     "vision_analyze", "image_generate",
     # Skills
@@ -146,8 +146,8 @@ TOOLSETS = {
     },
     
     "file": {
-        "description": "File manipulation tools: read, write, patch (with fuzzy matching), and search (content + files)",
-        "tools": ["read_file", "write_file", "patch", "search_files"],
+        "description": "File manipulation tools: read, write, patch (with fuzzy matching), search (content + files), and token counting",
+        "tools": ["read_file", "write_file", "patch", "search_files", "count_tokens_in_path"],
         "includes": []
     },
     
