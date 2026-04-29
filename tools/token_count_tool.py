@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, Optional
 
 from tools.binary_extensions import has_binary_extension
-from tools.path_security import has_traversal_component
+from tools.path_security import has_traversal_component, validate_within_dir
 from tools.registry import registry, tool_error, tool_result
 
 logger = logging.getLogger(__name__)
@@ -152,6 +152,11 @@ def count_tokens_in_path_tool(
 
         if not resolved.exists():
             return tool_error(f"Path not found: {path}")
+
+        base_cwd = Path(os.environ.get("TERMINAL_CWD", os.getcwd())).resolve()
+        containment_error = validate_within_dir(resolved, base_cwd)
+        if containment_error:
+            return tool_error(f"Path escapes allowed directory: {containment_error}")
 
         if resolved.is_file():
             files_to_process = [str(resolved)]
