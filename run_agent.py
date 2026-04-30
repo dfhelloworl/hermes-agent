@@ -9589,6 +9589,11 @@ class AIAgent:
             # Reset per-turn checkpoint dedup so each iteration can take one snapshot
             self._checkpoint_mgr.new_turn()
 
+            # Reset per-turn subagent spawn counter to prevent runaway subagent storms.
+            # Each model response turn gets a fresh budget for delegate_task calls.
+            from tools.delegate_tool import reset_subagent_turn_counter
+            reset_subagent_turn_counter()
+
             # Check for interrupt request (e.g., user sent new message)
             if self._interrupt_requested:
                 interrupted = True
