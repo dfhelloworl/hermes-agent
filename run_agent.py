@@ -9591,8 +9591,10 @@ class AIAgent:
 
             # Reset per-turn subagent spawn counter to prevent runaway subagent storms.
             # Each model response turn gets a fresh budget for delegate_task calls.
+            # Counter is stored per-agent in self._delegate_subagents_this_turn to
+            # support multiple concurrent agent instances (gateway mode, multi-session).
             from tools.delegate_tool import reset_subagent_turn_counter
-            reset_subagent_turn_counter()
+            reset_subagent_turn_counter(self)
 
             # Check for interrupt request (e.g., user sent new message)
             if self._interrupt_requested:
