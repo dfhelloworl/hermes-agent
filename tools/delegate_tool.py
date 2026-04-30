@@ -154,46 +154,76 @@ _active_subagents: Dict[str, Dict[str, Any]] = {}
 # Per-turn subagent spawn limit
 #
 # Prevents runaway subagent storms by capping how many subagents can be
-# spawned in a single model response turn. Reset at the start of each
-# iteration in run_agent.py.
+# spawned in a single model response turn. The counter is stored per-agent
+# in parent_agent._delegate_subagents_this_turn and reset at the start
+# of each iteration in run_agent.py.
 # ---------------------------------------------------------------------------
 
 _DEFAULT_MAX_PER_TURN = 5
 
-_subagents_this_turn_lock = threading.Lock()
-_subagents_this_turn: int = 0
+
+def _get_full_config() -> dict:
+    """Load full config (not just delegation section) to access tools.delegate.
+
+    Checks CLI_CONFIG first, then falls back to load_config().
+    """
+    try:
+        from cli import CLI_CONFIG
+        if CLI_CONFIG:
+            return CLI_CONFIG
+    except Exception:
+        pass
+    try:
+        from hermes_cli.config import load_config
+        return load_config()
+    except Exception:
+        return {}
 
 
 def _get_max_per_turn() -> int:
-    """Read delegation.max_per_turn from config, falling back to
-    DELEGATION_MAX_PER_TURN env var, then the default (5).
+    """Read tools.delegate.max_per_turn from config, falling back to
+    delegation.max_per_turn (backward compat), then DELEGATION_MAX_PER_TURN
+    env var, then the default (5).
 
     This caps how many subagents can be spawned in a single model response
     turn to prevent runaway subagent storms.
 
-    Uses the same ``_load_config()`` path that the rest of ``delegate_task``
-    uses, keeping config priority consistent (config.yaml > env > default).
+    Config priority: tools.delegate.max_per_turn > delegation.max_per_turn
+    > DELEGATION_MAX_PER_TURN env > default (5).
     """
-    cfg = _load_config()
-    val = cfg.get("max_per_turn")
+    full_cfg = _get_full_config()
+    val = None
+
+    tools_cfg = full_cfg.get("tools", {})
+    if isinstance(tools_cfg, dict):
+        delegate_cfg = tools_cfg.get("delegate", {})
+        if isinstance(delegate_cfg, dict):
+            val = delegate_cfg.get("max_per_turn")
+
+    if val is None:
+        delegation_cfg = full_cfg.get("delegation", {})
+        if isinstance(delegation_cfg, dict):
+            val = delegation_cfg.get("max_per_turn")
+
     if val is not None:
         try:
             result = max(1, int(val))
             if result > 20:
                 logger.warning(
-                    "delegation.max_per_turn=%d: high values increase risk of "
+                    "tools.delegate.max_per_turn=%d: high values increase risk of "
                     "subagent storms and rapid token burn.",
                     result,
                 )
             return result
         except (TypeError, ValueError):
             logger.warning(
-                "delegation.max_per_turn=%r is not a valid integer; "
+                "tools.delegate.max_per_turn=%r is not a valid integer; "
                 "using default %d",
                 val,
                 _DEFAULT_MAX_PER_TURN,
             )
             return _DEFAULT_MAX_PER_TURN
+
     env_val = os.getenv("DELEGATION_MAX_PER_TURN")
     if env_val:
         try:
@@ -203,37 +233,42 @@ def _get_max_per_turn() -> int:
     return _DEFAULT_MAX_PER_TURN
 
 
-def reset_subagent_turn_counter() -> None:
-    """Reset the per-turn subagent spawn counter to zero.
+def reset_subagent_turn_counter(agent) -> None:
+    """Reset the per-turn subagent spawn counter to zero for the given agent.
 
     Called at the start of each iteration in run_agent.py so each model
     response turn gets a fresh budget for delegate_task calls.
+
+    The counter is stored in agent._delegate_subagents_this_turn to support
+    multiple concurrent agent instances (e.g., gateway mode with multiple
+    users/sessions).
     """
-    global _subagents_this_turn
-    with _subagents_this_turn_lock:
-        _subagents_this_turn = 0
+    agent._delegate_subagents_this_turn = 0
 
 
-def _inc_subagent_turn_counter(count: int = 1) -> bool:
-    """Increment the per-turn subagent spawn counter.
+def _inc_subagent_turn_counter(agent, count: int = 1) -> bool:
+    """Increment the per-turn subagent spawn counter for the given agent.
 
     Returns True if the increment is within the limit, False if it would
-    exceed delegation.max_per_turn.
+    exceed tools.delegate.max_per_turn.
+
+    The counter is stored in agent._delegate_subagents_this_turn to support
+    multiple concurrent agent instances.
 
     Args:
+        agent: The parent AIAgent instance.
         count: Number of subagents being spawned in this call (1 for single,
             len(tasks) for batch).
 
     Returns:
         True if within limit, False if limit would be exceeded.
     """
-    global _subagents_this_turn
     max_per_turn = _get_max_per_turn()
-    with _subagents_this_turn_lock:
-        if _subagents_this_turn + count > max_per_turn:
-            return False
-        _subagents_this_turn += count
-        return True
+    current = getattr(agent, "_delegate_subagents_this_turn", 0)
+    if current + count > max_per_turn:
+        return False
+    agent._delegate_subagents_this_turn = current + count
+    return True
 
 
 def set_spawn_paused(paused: bool) -> bool:
@@ -1986,16 +2021,15 @@ def delegate_task(
     # Per-turn subagent limit check -- prevent runaway subagent storms
     n_tasks = len(task_list)
     max_per_turn = _get_max_per_turn()
-    if not _inc_subagent_turn_counter(n_tasks):
-        with _subagents_this_turn_lock:
-            current = _subagents_this_turn
+    if not _inc_subagent_turn_counter(parent_agent, n_tasks):
+        current = getattr(parent_agent, "_delegate_subagents_this_turn", 0)
         return json.dumps(
             {
                 "error": "max_subagents_exceeded",
                 "message": (
                     f"Subagent spawn limit exceeded for this turn: "
                     f"trying to spawn {n_tasks} additional subagent(s), "
-                    f"but delegation.max_per_turn={max_per_turn} and "
+                    f"but tools.delegate.max_per_turn={max_per_turn} and "
                     f"{current} have already been spawned this turn. "
                     f"Wait until the next model response or reduce the "
                     f"number of tasks per delegate_task call."
