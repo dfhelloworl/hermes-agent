@@ -801,6 +801,15 @@ DEFAULT_CONFIG = {
         "subagent_auto_approve": False,
     },
 
+    # Tool-specific configuration
+    "tools": {
+        # delegate_task tool configuration
+        "delegate": {
+            "max_per_turn": 5,  # max subagents spawnable per model response turn; prevents runaway subagent storms
+                                # also checked via legacy delegation.max_per_turn for backward compatibility
+        },
+    },
+
     # Ephemeral prefill messages file — JSON list of {role, content} dicts
     # injected at the start of every API call for few-shot priming.
     # Never saved to sessions, logs, or trajectories.
