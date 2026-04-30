@@ -192,6 +192,8 @@ def _validate_cron_script_path(script: Optional[str]) -> Optional[str]:
 def _format_job(job: Dict[str, Any]) -> Dict[str, Any]:
     prompt = job.get("prompt", "")
     skills = _canonical_skills(job.get("skill"), job.get("skills"))
+    is_paused = job.get("paused", False) or job.get("state") == "paused" or not job.get("enabled", True)
+    derived_state = "paused" if is_paused else job.get("state", "scheduled")
     result = {
         "job_id": job["id"],
         "name": job["name"],
@@ -209,7 +211,8 @@ def _format_job(job: Dict[str, Any]) -> Dict[str, Any]:
         "last_status": job.get("last_status"),
         "last_delivery_error": job.get("last_delivery_error"),
         "enabled": job.get("enabled", True),
-        "state": job.get("state", "scheduled" if job.get("enabled", True) else "paused"),
+        "paused": job.get("paused", False),
+        "state": derived_state,
         "paused_at": job.get("paused_at"),
         "paused_reason": job.get("paused_reason"),
     }

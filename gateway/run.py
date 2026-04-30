@@ -4030,6 +4030,9 @@ class GatewayRunner:
         if canonical == "voice":
             return await self._handle_voice_command(event)
 
+        if canonical == "cron":
+            return await self._handle_cron_command(event)
+
         if self._draining:
             return f"⏳ Gateway is {self._status_action_gerund()} and is not accepting new work right now."
 
@@ -6305,6 +6308,100 @@ class GatewayRunner:
         if hasattr(raw, "guild") and raw.guild:
             return raw.guild.id
         return None
+
+    async def _handle_cron_command(self, event: MessageEvent) -> str:
+        """Handle /cron [list|pause|resume|run|remove] <job_id> command."""
+        import shlex
+        import json
+        from tools.cronjob_tools import cronjob as cronjob_tool
+
+        def _cron_api(**kwargs):
+            return json.loads(cronjob_tool(**kwargs))
+
+        raw_args = event.get_command_args().strip()
+        tokens = shlex.split(raw_args) if raw_args else []
+
+        if not tokens:
+            tokens = ["list"]
+
+        subcommand = tokens[0].lower()
+        args = tokens[1:]
+
+        if subcommand == "list":
+            include_all = "--all" in args or "-a" in args
+            result = _cron_api(action="list", include_disabled=include_all)
+            if not result.get("success"):
+                return f"❌ Failed to list jobs: {result.get('error', 'unknown error')}"
+            jobs = result.get("jobs", [])
+            if not jobs:
+                return "📋 No scheduled jobs."
+
+            lines = ["📋 **Scheduled Jobs**", ""]
+            for job in jobs:
+                job_id = job.get("job_id", "?")[:12]
+                name = job.get("name", "(unnamed)")
+                schedule = job.get("schedule", "?")
+                state = job.get("state", "scheduled")
+                is_paused = job.get("paused", False) or state == "paused"
+
+                if is_paused:
+                    status = "⏸️ [paused]"
+                elif state == "completed":
+                    status = "✅ [completed]"
+                elif job.get("enabled", True):
+                    status = "▶️ [active]"
+                else:
+                    status = "⛔ [disabled]"
+
+                lines.append(f"**{job_id}** {status}")
+                lines.append(f"  Name: {name}")
+                lines.append(f"  Schedule: {schedule}")
+                if job.get("next_run_at"):
+                    lines.append(f"  Next run: {job['next_run_at']}")
+                if job.get("last_run_at"):
+                    last_status = job.get("last_status", "?")
+                    lines.append(f"  Last run: {job['last_run_at']} ({last_status})")
+                lines.append("")
+
+            if not lines[-1].strip():
+                lines.pop()
+            return "\n".join(lines)
+
+        if subcommand in {"pause", "resume", "run", "remove", "rm", "delete"}:
+            if not args:
+                action_name = "remove" if subcommand in {"remove", "rm", "delete"} else subcommand
+                return f"❌ Usage: `/cron {subcommand} <job_id>`"
+
+            job_id = args[0]
+            action = "remove" if subcommand in {"remove", "rm", "delete"} else subcommand
+            result = _cron_api(action=action, job_id=job_id)
+
+            if not result.get("success"):
+                return f"❌ Failed to {action} job: {result.get('error', 'unknown error')}"
+
+            job = result.get("job") or result.get("removed_job") or {}
+            job_name = job.get("name", job_id)
+
+            if action == "pause":
+                return f"⏸️ Paused job: **{job_name}** (`{job_id}`)"
+            elif action == "resume":
+                next_run = job.get("next_run_at", "?")
+                return f"▶️ Resumed job: **{job_name}** (`{job_id}`)\nNext run: {next_run}"
+            elif action == "run":
+                next_run = job.get("next_run_at", "?")
+                return f"⚡ Triggered job: **{job_name}** (`{job_id}`)\nWill run on next scheduler tick."
+            else:
+                return f"🗑️ Removed job: **{job_name}** (`{job_id}`)"
+
+        return (
+            "📋 **Cron Commands:**\n"
+            "`/cron` or `/cron list` — List jobs\n"
+            "`/cron list --all` — List all including paused/completed\n"
+            "`/cron pause <job_id>` — Pause a job\n"
+            "`/cron resume <job_id>` — Resume a paused job\n"
+            "`/cron run <job_id>` — Trigger job to run immediately\n"
+            "`/cron remove <job_id>` — Remove a job"
+        )
 
     async def _handle_voice_command(self, event: MessageEvent) -> str:
         """Handle /voice [on|off|tts|channel|leave|status] command."""

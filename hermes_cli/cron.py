@@ -59,7 +59,8 @@ def cron_list(show_all: bool = False):
         job_id = job.get("id", "?")
         name = job.get("name", "(unnamed)")
         schedule = job.get("schedule_display", job.get("schedule", {}).get("value", "?"))
-        state = job.get("state", "scheduled" if job.get("enabled", True) else "paused")
+        is_paused = job.get("paused", False) or job.get("state") == "paused" or not job.get("enabled", True)
+        state = "paused" if is_paused else job.get("state", "scheduled")
         next_run = job.get("next_run_at", "?")
 
         repeat_info = job.get("repeat", {})

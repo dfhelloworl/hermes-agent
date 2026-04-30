@@ -519,6 +519,7 @@ def create_job(
         },
         "enabled": True,
         "state": "scheduled",
+        "paused": False,
         "paused_at": None,
         "paused_reason": None,
         "created_at": now,
@@ -613,6 +614,7 @@ def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[Dict[str, A
         {
             "enabled": False,
             "state": "paused",
+            "paused": True,
             "paused_at": _hermes_now().isoformat(),
             "paused_reason": reason,
         },
@@ -631,6 +633,7 @@ def resume_job(job_id: str) -> Optional[Dict[str, Any]]:
         {
             "enabled": True,
             "state": "scheduled",
+            "paused": False,
             "paused_at": None,
             "paused_reason": None,
             "next_run_at": next_run_at,
@@ -648,6 +651,7 @@ def trigger_job(job_id: str) -> Optional[Dict[str, Any]]:
         {
             "enabled": True,
             "state": "scheduled",
+            "paused": False,
             "paused_at": None,
             "paused_reason": None,
             "next_run_at": _hermes_now().isoformat(),
@@ -783,7 +787,7 @@ def get_due_jobs() -> List[Dict[str, Any]]:
     needs_save = False
 
     for job in jobs:
-        if not job.get("enabled", True):
+        if not job.get("enabled", True) or job.get("paused", False):
             continue
 
         next_run = job.get("next_run_at")
