@@ -608,11 +608,15 @@ def update_job(job_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]
 
 
 def pause_job(job_id: str, reason: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    """Pause a job without deleting it."""
+    """Pause a job without deleting it.
+    
+    Paused jobs remain in the default list (with [paused] marker)
+    but are skipped by the scheduler. Use enabled=False to hide jobs
+    from the default list entirely.
+    """
     return update_job(
         job_id,
         {
-            "enabled": False,
             "state": "paused",
             "paused": True,
             "paused_at": _hermes_now().isoformat(),
@@ -631,7 +635,6 @@ def resume_job(job_id: str) -> Optional[Dict[str, Any]]:
     return update_job(
         job_id,
         {
-            "enabled": True,
             "state": "scheduled",
             "paused": False,
             "paused_at": None,
@@ -649,7 +652,6 @@ def trigger_job(job_id: str) -> Optional[Dict[str, Any]]:
     return update_job(
         job_id,
         {
-            "enabled": True,
             "state": "scheduled",
             "paused": False,
             "paused_at": None,
