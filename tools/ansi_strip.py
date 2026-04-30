@@ -64,34 +64,38 @@ def strip_tqdm(text: str) -> str:
     if not text or "\r" not in text:
         return text
 
-    lines = []
-    i = 0
-    n = len(text)
+    # 第一步：把 \r\n 换成临时标记，这样可以区分"正常行结束"和"进度更新回车"
+    # 使用 \x00 作为临时标记，它不会出现在正常的终端输出中
+    temp = text.replace("\r\n", "\x00")
 
-    while i < n:
-        cr_pos = text.find("\r", i)
-        if cr_pos == -1:
-            lines.append(text[i:])
-            break
+    # 第二步：按行分隔符分割，同时保留分隔符
+    # 行分隔符可以是 \n（普通换行）或 \x00（原来的 \r\n）
+    parts = re.split(r"([\n\x00])", temp)
 
-        if cr_pos + 1 < n and text[cr_pos + 1] == "\n":
-            lines.append(text[i:cr_pos] + "\n")
-            i = cr_pos + 2
-            continue
+    result_parts = []
+    for i in range(0, len(parts), 2):
+        content = parts[i]
+        separator = parts[i + 1] if i + 1 < len(parts) else ""
 
-        next_cr = text.find("\r", cr_pos + 1)
-        next_nl = text.find("\n", cr_pos + 1)
+        # 处理内容中的 \r：只保留最后一个非空的 \r 分隔段
+        if "\r" in content:
+            segments = content.split("\r")
+            # 从后往前找第一个非空的段
+            for seg in reversed(segments):
+                if seg:
+                    content = seg
+                    break
+            else:
+                # 所有段都是空的
+                content = ""
 
-        if next_nl != -1 and (next_cr == -1 or next_nl < next_cr):
-            lines.append(text[i:cr_pos] + text[cr_pos + 1:next_nl] + "\n")
-            i = next_nl + 1
-        elif next_cr != -1:
-            i = cr_pos + 1
-        else:
-            lines.append(text[i:cr_pos])
-            i = cr_pos + 1
+        result_parts.append(content)
+        result_parts.append(separator)
 
-    return "".join(lines)
+    # 第三步：把临时标记换回 \n
+    result = "".join(result_parts).replace("\x00", "\n")
+
+    return result
 
 
 def strip_cr(text: str) -> str:
