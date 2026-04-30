@@ -5,7 +5,13 @@ ANSI codes leaking into the model's context via terminal/execute_code output.
 It must strip ALL terminal escape sequences while preserving legitimate text.
 """
 
-from tools.ansi_strip import strip_ansi
+from tools.ansi_strip import (
+    strip_ansi,
+    strip_tqdm,
+    strip_cr,
+    apply_output_filters,
+    DEFAULT_OUTPUT_FILTERS,
+)
 
 
 class TestStripAnsiBasicSGR:
@@ -166,3 +172,116 @@ class TestStripAnsiPassthrough:
         """Array indexing must not be confused with CSI."""
         code = "arr[0] = arr[31]"
         assert strip_ansi(code) == code
+
+
+class TestStripTqdm:
+    """Tests for strip_tqdm - removing tqdm-style progress bar lines."""
+
+    def test_passthrough_no_cr(self):
+        """Text without carriage returns should pass through unchanged."""
+        assert strip_tqdm("normal text\nline2") == "normal text\nline2"
+
+    def test_passthrough_empty(self):
+        """Empty text should pass through unchanged."""
+        assert strip_tqdm("") == ""
+        assert strip_tqdm(None) is None
+
+    def test_single_tqdm_line(self):
+        """Single progress line should be preserved."""
+        assert strip_tqdm("100%|██████████| 10/10 [00:10<00:00]\r") == "100%|██████████| 10/10 [00:10<00:00]"
+
+    def test_multiple_tqdm_updates(self):
+        """Intermediate progress updates should be removed, keeping only the last."""
+        progress = "10%|█         | 1/10 [00:01<00:09]\r20%|██        | 2/10 [00:02<00:08]\r100%|██████████| 10/10 [00:10<00:00]\r"
+        assert strip_tqdm(progress) == "100%|██████████| 10/10 [00:10<00:00]"
+
+    def test_tqdm_with_newline(self):
+        """Progress followed by \r\n should strip \r and keep \n."""
+        assert strip_tqdm("100%|██████████| 10/10 [00:10<00:00]\r\nDone") == "100%|██████████| 10/10 [00:10<00:00]\nDone"
+
+    def test_tqdm_with_content_before(self):
+        """Content before progress updates should be preserved."""
+        text = "Starting...\n10%|█         | 1/10 [00:01<00:09]\r50%|█████     | 5/10 [00:05<00:05]\r100%|██████████| 10/10 [00:10<00:00]\r\nComplete!"
+        assert strip_tqdm(text) == "Starting...\n100%|██████████| 10/10 [00:10<00:00]\nComplete!"
+
+
+class TestStripCr:
+    """Tests for strip_cr - keeping only the final segment after each \\r."""
+
+    def test_passthrough_no_cr(self):
+        """Text without carriage returns should pass through unchanged."""
+        assert strip_cr("normal text\nline2") == "normal text\nline2"
+
+    def test_passthrough_empty(self):
+        """Empty text should pass through unchanged."""
+        assert strip_cr("") == ""
+        assert strip_cr(None) is None
+
+    def test_single_line_cr_overwrite(self):
+        """Inline \\r should keep only the final segment."""
+        assert strip_cr("first\rsecond\rthird") == "third"
+
+    def test_multiple_lines_with_cr(self):
+        """Each line is processed independently."""
+        text = "line1\noverwrite1\roverwrite2\nline3\na\rb\rc"
+        assert strip_cr(text) == "line1\noverwrite2\nline3\nc"
+
+    def test_cr_at_end(self):
+        """\\r at end of line should result in empty string for that line."""
+        assert strip_cr("text\r") == ""
+
+
+class TestApplyOutputFilters:
+    """Tests for apply_output_filters - applying multiple filters in sequence."""
+
+    def test_empty_filters(self):
+        """Empty filter list should return text unchanged."""
+        assert apply_output_filters("normal text", []) == "normal text"
+
+    def test_empty_text(self):
+        """Empty text should pass through."""
+        assert apply_output_filters("", ["ansi"]) == ""
+        assert apply_output_filters(None, ["ansi"]) is None
+
+    def test_ansi_filter(self):
+        """ANSI filter should strip escape sequences."""
+        assert apply_output_filters("\x1b[31mred text\x1b[0m", ["ansi"]) == "red text"
+
+    def test_tqdm_filter(self):
+        """tqdm filter should remove intermediate progress updates."""
+        progress = "10%\r50%\r100%\r\nDone"
+        assert apply_output_filters(progress, ["tqdm"]) == "100%\nDone"
+
+    def test_carriage_return_filter(self):
+        """carriage_return filter should keep only final segments."""
+        assert apply_output_filters("first\rsecond\rthird", ["carriage_return"]) == "third"
+
+    def test_filters_applied_in_order(self):
+        """Filters should be applied in the order specified."""
+        text = "\x1b[32m10%\x1b[0m\r\x1b[33m50%\x1b[0m\r\x1b[32m100%\x1b[0m\r\nDone"
+        filtered = apply_output_filters(text, ["ansi", "tqdm"])
+        assert filtered == "100%\nDone"
+
+    def test_default_filters_constant(self):
+        """DEFAULT_OUTPUT_FILTERS should have the expected value."""
+        assert DEFAULT_OUTPUT_FILTERS == ["ansi", "tqdm", "carriage_return"]
+
+    def test_unknown_filter_ignored(self):
+        """Unknown filter names should be ignored."""
+        assert apply_output_filters("text", ["unknown_filter"]) == "text"
+
+    def test_complex_scenario(self):
+        """Complex real-world scenario combining all filters."""
+        output = (
+            "Starting process...\n"
+            "\x1b[32m  0%|\x1b[0m          | 0/10 [00:00<?]\r"
+            "\x1b[32m 50%|\x1b[0m█████     | 5/10 [00:05<00:05]\r"
+            "\x1b[32m100%|\x1b[0m██████████| 10/10 [00:10<00:00]\r\n"
+            "Process overwritten\rProcess completed\n"
+            "Final line"
+        )
+        filtered = apply_output_filters(output, DEFAULT_OUTPUT_FILTERS)
+        assert "100%|██████████| 10/10 [00:10<00:00]" in filtered
+        assert "\x1b" not in filtered
+        assert "Process overwritten" not in filtered
+        assert "Process completed" in filtered

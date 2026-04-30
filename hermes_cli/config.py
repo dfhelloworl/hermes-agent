@@ -527,6 +527,12 @@ DEFAULT_CONFIG = {
         "max_line_length": 2000,
     },
 
+    "tools": {
+        "terminal": {
+            "output_filters": ["ansi", "tqdm", "carriage_return"],
+        },
+    },
+
     "compression": {
         "enabled": True,
         "threshold": 0.50,            # compress when context usage exceeds this ratio
