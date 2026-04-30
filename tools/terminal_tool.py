@@ -925,6 +925,38 @@ def _get_env_config() -> Dict[str, Any]:
     }
 
 
+def _get_terminal_output_filters() -> List[str]:
+    """Return terminal output filters from config, or defaults.
+
+    Reads ``tools.terminal.output_filters`` from config.yaml. Valid filters:
+    - "ansi": Remove ANSI escape sequences (colors, cursor moves, etc.)
+    - "tqdm": Remove intermediate tqdm progress bar lines (keep only last)
+    - "carriage_return": Remove inline carriage returns (keep final segment)
+
+    Returns an empty list if the config key is explicitly set to empty or
+    invalid. Never raises.
+    """
+    from tools.ansi_strip import DEFAULT_OUTPUT_FILTERS
+
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config() or {}
+        tools_section = cfg.get("tools") if isinstance(cfg, dict) else None
+        if not isinstance(tools_section, dict):
+            return DEFAULT_OUTPUT_FILTERS
+        terminal_section = tools_section.get("terminal") if isinstance(tools_section, dict) else None
+        if not isinstance(terminal_section, dict):
+            return DEFAULT_OUTPUT_FILTERS
+        filters = terminal_section.get("output_filters")
+        if filters is None:
+            return DEFAULT_OUTPUT_FILTERS
+        if not isinstance(filters, list):
+            return DEFAULT_OUTPUT_FILTERS
+        return [str(f) for f in filters if isinstance(f, str)]
+    except Exception:
+        return DEFAULT_OUTPUT_FILTERS
+
+
 def _get_modal_backend_state(modal_mode: object | None) -> Dict[str, Any]:
     """Resolve direct vs managed Modal backend selection."""
     return resolve_modal_backend_state(
@@ -1889,10 +1921,12 @@ def terminal_tool(
                 )
                 output = output[:head_chars] + truncated_notice + output[-tail_chars:]
 
-            # Strip ANSI escape sequences so the model never sees terminal
-            # formatting — prevents it from copying escapes into file writes.
-            from tools.ansi_strip import strip_ansi
-            output = strip_ansi(output)
+            # Apply output filters (ANSI escape sequences, tqdm progress bars,
+            # carriage returns) according to config. Prevents the model from
+            # copying terminal formatting into file writes.
+            from tools.ansi_strip import apply_output_filters
+            filters = _get_terminal_output_filters()
+            output = apply_output_filters(output, filters)
 
             # Redact secrets from command output (catches env/printenv leaking keys)
             from agent.redact import redact_sensitive_text
