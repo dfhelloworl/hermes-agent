@@ -150,6 +150,91 @@ _active_subagents_lock = threading.Lock()
 # for the lifetime of the run; _run_single_child is the owner.
 _active_subagents: Dict[str, Dict[str, Any]] = {}
 
+# ---------------------------------------------------------------------------
+# Per-turn subagent spawn limit
+#
+# Prevents runaway subagent storms by capping how many subagents can be
+# spawned in a single model response turn. Reset at the start of each
+# iteration in run_agent.py.
+# ---------------------------------------------------------------------------
+
+_DEFAULT_MAX_PER_TURN = 5
+
+_subagents_this_turn_lock = threading.Lock()
+_subagents_this_turn: int = 0
+
+
+def _get_max_per_turn() -> int:
+    """Read delegation.max_per_turn from config, falling back to
+    DELEGATION_MAX_PER_TURN env var, then the default (5).
+
+    This caps how many subagents can be spawned in a single model response
+    turn to prevent runaway subagent storms.
+
+    Uses the same ``_load_config()`` path that the rest of ``delegate_task``
+    uses, keeping config priority consistent (config.yaml > env > default).
+    """
+    cfg = _load_config()
+    val = cfg.get("max_per_turn")
+    if val is not None:
+        try:
+            result = max(1, int(val))
+            if result > 20:
+                logger.warning(
+                    "delegation.max_per_turn=%d: high values increase risk of "
+                    "subagent storms and rapid token burn.",
+                    result,
+                )
+            return result
+        except (TypeError, ValueError):
+            logger.warning(
+                "delegation.max_per_turn=%r is not a valid integer; "
+                "using default %d",
+                val,
+                _DEFAULT_MAX_PER_TURN,
+            )
+            return _DEFAULT_MAX_PER_TURN
+    env_val = os.getenv("DELEGATION_MAX_PER_TURN")
+    if env_val:
+        try:
+            return max(1, int(env_val))
+        except (TypeError, ValueError):
+            return _DEFAULT_MAX_PER_TURN
+    return _DEFAULT_MAX_PER_TURN
+
+
+def reset_subagent_turn_counter() -> None:
+    """Reset the per-turn subagent spawn counter to zero.
+
+    Called at the start of each iteration in run_agent.py so each model
+    response turn gets a fresh budget for delegate_task calls.
+    """
+    global _subagents_this_turn
+    with _subagents_this_turn_lock:
+        _subagents_this_turn = 0
+
+
+def _inc_subagent_turn_counter(count: int = 1) -> bool:
+    """Increment the per-turn subagent spawn counter.
+
+    Returns True if the increment is within the limit, False if it would
+    exceed delegation.max_per_turn.
+
+    Args:
+        count: Number of subagents being spawned in this call (1 for single,
+            len(tasks) for batch).
+
+    Returns:
+        True if within limit, False if limit would be exceeded.
+    """
+    global _subagents_this_turn
+    max_per_turn = _get_max_per_turn()
+    with _subagents_this_turn_lock:
+        if _subagents_this_turn + count > max_per_turn:
+            return False
+        _subagents_this_turn += count
+        return True
+
 
 def set_spawn_paused(paused: bool) -> bool:
     """Globally block/unblock new delegate_task spawns.
@@ -1898,10 +1983,32 @@ def delegate_task(
         if not task.get("goal", "").strip():
             return tool_error(f"Task {i} is missing a 'goal'.")
 
+    # Per-turn subagent limit check -- prevent runaway subagent storms
+    n_tasks = len(task_list)
+    max_per_turn = _get_max_per_turn()
+    if not _inc_subagent_turn_counter(n_tasks):
+        with _subagents_this_turn_lock:
+            current = _subagents_this_turn
+        return json.dumps(
+            {
+                "error": "max_subagents_exceeded",
+                "message": (
+                    f"Subagent spawn limit exceeded for this turn: "
+                    f"trying to spawn {n_tasks} additional subagent(s), "
+                    f"but delegation.max_per_turn={max_per_turn} and "
+                    f"{current} have already been spawned this turn. "
+                    f"Wait until the next model response or reduce the "
+                    f"number of tasks per delegate_task call."
+                ),
+                "max_per_turn": max_per_turn,
+                "current_count": current,
+                "requested_count": n_tasks,
+            }
+        )
+
     overall_start = time.monotonic()
     results = []
 
-    n_tasks = len(task_list)
     # Track goal labels for progress display (truncated for readability)
     task_labels = [t["goal"][:40] for t in task_list]
 
